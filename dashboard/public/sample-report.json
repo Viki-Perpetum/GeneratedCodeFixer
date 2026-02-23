@@ -1,0 +1,295 @@
+{
+  "metadata": {
+    "project_path": "/home/viki/Project1",
+    "project_name": "Project1",
+    "analyzed_at": "2026-02-23T10:30:15.123456",
+    "analyzer_version": "1.0.0"
+  },
+  "score": {
+    "overall": 42.5,
+    "total_issues": 48,
+    "critical": 8,
+    "high": 15,
+    "medium": 18,
+    "low": 7
+  },
+  "results": {
+    "security": {
+      "summary": {
+        "critical": 2,
+        "high": 3,
+        "medium": 1,
+        "low": 0
+      },
+      "issues": [
+        {
+          "severity": "critical",
+          "title": ".env file not in .gitignore",
+          "description": "The .env file contains sensitive credentials but is not excluded from git. This is a critical security risk.",
+          "file": ".env",
+          "fix": "Add .env to .gitignore and remove from git history"
+        },
+        {
+          "severity": "critical",
+          "title": "Hardcoded JWT Secret detected",
+          "description": "Found what appears to be a hardcoded jwt secret in source code. Use environment variables instead.",
+          "file": ".env",
+          "fix": "Move to .env file and use import.meta.env.VITE_*"
+        },
+        {
+          "severity": "high",
+          "title": "Missing X-Frame-Options header",
+          "description": "No X-Frame-Options header configured. This makes the app vulnerable to clickjacking attacks.",
+          "file": "staticwebapp.config.json",
+          "fix": "Add \"X-Frame-Options\": \"DENY\" to globalHeaders"
+        },
+        {
+          "severity": "high",
+          "title": "Missing HSTS header",
+          "description": "No Strict-Transport-Security header. Users can be vulnerable to protocol downgrade attacks.",
+          "file": "staticwebapp.config.json",
+          "fix": "Add \"Strict-Transport-Security\": \"max-age=31536000; includeSubDomains\""
+        },
+        {
+          "severity": "high",
+          "title": "Auth tokens in localStorage",
+          "description": "Authentication tokens are stored in localStorage, making them vulnerable to XSS attacks. Consider using httpOnly cookies.",
+          "file": "src/integrations/supabase/client.ts",
+          "fix": "Configure Supabase to use httpOnly cookies for token storage"
+        },
+        {
+          "severity": "medium",
+          "title": "Weak Content Security Policy",
+          "description": "CSP allows unsafe-inline or unsafe-eval, which weakens XSS protection.",
+          "file": "staticwebapp.config.json",
+          "fix": "Remove unsafe-inline and unsafe-eval from CSP, use nonces instead"
+        }
+      ]
+    },
+    "testing": {
+      "summary": {
+        "critical": 1,
+        "high": 2,
+        "medium": 2,
+        "low": 1
+      },
+      "issues": [
+        {
+          "severity": "critical",
+          "title": "No test files found",
+          "description": "Found 83 source files but 0 test files. Test coverage is 0%.",
+          "fix": "Add test files: install vitest, @testing-library/react, create __tests__ directories"
+        },
+        {
+          "severity": "high",
+          "title": "No test framework installed",
+          "description": "No testing framework (vitest, jest) found in devDependencies.",
+          "file": "package.json",
+          "fix": "Install: npm install -D vitest @testing-library/react @testing-library/jest-dom"
+        },
+        {
+          "severity": "high",
+          "title": "No test script configured",
+          "description": "No \"test\" script found in package.json scripts.",
+          "file": "package.json",
+          "fix": "Add \"test\": \"vitest\" to scripts section"
+        },
+        {
+          "severity": "medium",
+          "title": "No CI/CD workflow found",
+          "description": "No GitHub Actions workflows found. Tests are not automated.",
+          "fix": "Create .github/workflows/test.yml to run tests on push/PR"
+        },
+        {
+          "severity": "medium",
+          "title": "CI/CD workflows don't run tests",
+          "description": "GitHub Actions workflows exist but none run tests.",
+          "fix": "Add test step to workflow: run: npm test"
+        },
+        {
+          "severity": "low",
+          "title": "No E2E testing framework",
+          "description": "No end-to-end testing framework (Playwright, Cypress) found.",
+          "fix": "Install Playwright: npm install -D @playwright/test"
+        }
+      ]
+    },
+    "performance": {
+      "summary": {
+        "critical": 0,
+        "high": 2,
+        "medium": 3,
+        "low": 1
+      },
+      "issues": [
+        {
+          "severity": "high",
+          "title": "No code splitting implemented",
+          "description": "Found 14 page imports without lazy loading. This increases initial bundle size.",
+          "file": "src/App.tsx",
+          "fix": "Use React.lazy(() => import(\"@/pages/...\")) for route components"
+        },
+        {
+          "severity": "high",
+          "title": "No pagination on data queries",
+          "description": "Database queries without pagination can cause performance issues with large datasets.",
+          "file": "src/pages/admin/AuditLog.tsx",
+          "fix": "Add .limit() and offset-based pagination or use infinite scroll"
+        },
+        {
+          "severity": "medium",
+          "title": "Limited use of memoization",
+          "description": "Only 19 out of 83 components use memoization. Consider React.memo, useMemo for expensive computations.",
+          "fix": "Add useMemo for expensive calculations, React.memo for pure components"
+        },
+        {
+          "severity": "medium",
+          "title": "No build optimization config",
+          "description": "vite.config.ts has no build optimization settings.",
+          "file": "vite.config.ts",
+          "fix": "Add build.rollupOptions.output.manualChunks for vendor splitting"
+        },
+        {
+          "severity": "medium",
+          "title": "lazy() without Suspense",
+          "description": "React.lazy is used but no Suspense boundary found. This will cause errors.",
+          "file": "src/App.tsx",
+          "fix": "Wrap lazy-loaded components with <Suspense fallback={...}>"
+        },
+        {
+          "severity": "low",
+          "title": "No bundle size analyzer",
+          "description": "No tool to analyze bundle size. Hard to identify bloat.",
+          "fix": "Install: npm install -D rollup-plugin-visualizer"
+        }
+      ]
+    },
+    "validation": {
+      "summary": {
+        "critical": 0,
+        "high": 2,
+        "medium": 4,
+        "low": 0
+      },
+      "issues": [
+        {
+          "severity": "high",
+          "title": "Zod installed but not used",
+          "description": "Zod is in dependencies but no validation schemas found. No input validation implemented.",
+          "file": "package.json",
+          "fix": "Create validation schemas in src/lib/validation/ for forms and API inputs"
+        },
+        {
+          "severity": "high",
+          "title": "Forms without validation schemas",
+          "description": "Found 5 forms without validation schemas. Relying only on HTML5 validation.",
+          "fix": "Create Zod schemas and use with react-hook-form resolver"
+        },
+        {
+          "severity": "medium",
+          "title": "Poor error handling UX",
+          "description": "Found 27 console.error calls but only 8 user-facing error messages. Users don't see errors.",
+          "fix": "Replace console.error with toast notifications using sonner"
+        },
+        {
+          "severity": "medium",
+          "title": "Silent error handling",
+          "description": "Errors are caught but only logged to console. Users are not notified.",
+          "file": "src/pages/admin/Users.tsx",
+          "fix": "Add toast.error() to show users what went wrong"
+        },
+        {
+          "severity": "medium",
+          "title": "Silent error handling",
+          "description": "Errors are caught but only logged to console. Users are not notified.",
+          "file": "src/pages/admin/AuditLog.tsx",
+          "fix": "Add toast.error() to show users what went wrong"
+        },
+        {
+          "severity": "medium",
+          "title": "No error boundaries",
+          "description": "No React error boundaries found. Unhandled errors will crash the entire app.",
+          "fix": "Create ErrorBoundary component and wrap route components"
+        }
+      ]
+    },
+    "infrastructure": {
+      "summary": {
+        "critical": 1,
+        "high": 1,
+        "medium": 1,
+        "low": 2
+      },
+      "issues": [
+        {
+          "severity": "critical",
+          "title": "Hardcoded database password",
+          "description": "Database password is hardcoded in docker-compose.yml instead of using environment variables.",
+          "file": "docker-compose.yml",
+          "fix": "Use ${POSTGRES_PASSWORD} from .env file"
+        },
+        {
+          "severity": "high",
+          "title": "Missing .env.example template",
+          "description": ".env file exists but no .env.example template for developers.",
+          "fix": "Create .env.example with placeholder values (no real secrets)"
+        },
+        {
+          "severity": "medium",
+          "title": "Internal services exposed",
+          "description": "Internal services are exposed: PostgreSQL (5432). Should only expose through gateway.",
+          "file": "docker-compose.yml",
+          "fix": "Remove port mappings, access only through Kong/nginx"
+        },
+        {
+          "severity": "low",
+          "title": "Run npm audit",
+          "description": "Recommend running npm audit to check for known vulnerabilities.",
+          "fix": "Run: npm audit fix"
+        },
+        {
+          "severity": "low",
+          "title": "CORS not explicitly configured",
+          "description": "CORS policy not explicitly defined. May cause issues in production.",
+          "file": "staticwebapp.config.json",
+          "fix": "Add explicit CORS headers for API routes"
+        }
+      ]
+    },
+    "audit": {
+      "summary": {
+        "critical": 0,
+        "high": 2,
+        "medium": 1,
+        "low": 1
+      },
+      "issues": [
+        {
+          "severity": "high",
+          "title": "Audit logging UI exists but not implemented",
+          "description": "Audit log page exists but no code actually writes audit events.",
+          "fix": "Create audit logger middleware to track all mutations"
+        },
+        {
+          "severity": "high",
+          "title": "Login events not audited",
+          "description": "User logins/logouts are not being logged to audit trail.",
+          "file": "src/hooks/useAuth.tsx",
+          "fix": "Add audit event creation on signIn/signOut"
+        },
+        {
+          "severity": "medium",
+          "title": "No error monitoring service",
+          "description": "No error monitoring tool (Sentry, LogRocket) configured. Production errors will go unnoticed.",
+          "fix": "Install Sentry: npm install @sentry/react"
+        },
+        {
+          "severity": "low",
+          "title": "27 console.log statements found",
+          "description": "Console statements should be removed in production. May leak sensitive data.",
+          "fix": "Remove console.log or use proper logging service"
+        }
+      ]
+    }
+  }
+}
