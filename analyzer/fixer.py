@@ -50,9 +50,11 @@ def _collect_issues(report: dict, severity_filter: str | None, category_filter: 
     for category, data in report['results'].items():
         if category_filter and category != category_filter:
             continue
-        if scope == 'general' and category.startswith('nis2_'):
+        if scope == 'general' and (category.startswith('nis2_') or category.startswith('extras_')):
             continue
         if scope == 'nis2' and not category.startswith('nis2_'):
+            continue
+        if scope == 'extras' and not category.startswith('extras_'):
             continue
         for issue in data['issues']:
             if severity_filter and issue['severity'] != severity_filter:
@@ -185,8 +187,9 @@ def _apply_fix(project_path: Path, file_key: str, issues: list[dict], auto: bool
 @click.argument('project_path', type=click.Path(exists=True))
 @click.option('--report', '-r', default='output/report.json', help='Path to general report.json')
 @click.option('--nis2-report', default='output/nis2_report.json', help='Path to nis2_report.json')
-@click.option('--scope', type=click.Choice(['general', 'nis2', 'both']), default=None,
-              help='Which issues to fix: general, nis2, or both (prompted if omitted)')
+@click.option('--extras-report', default='output/extras_report.json', help='Path to extras_report.json')
+@click.option('--scope', type=click.Choice(['general', 'nis2', 'extras', 'both']), default=None,
+              help='Which issues to fix: general, nis2, extras, or both/all (prompted if omitted)')
 @click.option('--auto', '-a', is_flag=True, help='Apply all fixes without asking')
 @click.option('--severity', '-s', type=click.Choice(['critical', 'high', 'medium', 'low']),
               help='Only fix issues of this severity')
@@ -194,13 +197,14 @@ def _apply_fix(project_path: Path, file_key: str, issues: list[dict], auto: bool
 @click.option('--reanalyze', is_flag=True, default=True, help='Re-run analyzer after fixing (default: on)')
 @click.option('--verify', is_flag=True, default=False,
               help='After fixes: auto-run npm install (if deps changed) then npm run build to verify the project still works')
-def fix(project_path, report, nis2_report, scope, auto, severity, category, reanalyze, verify):
+def fix(project_path, report, nis2_report, extras_report, scope, auto, severity, category, reanalyze, verify):
     """Apply automated fixes to a Lovable project based on its analysis reports.
 
     \b
     Scope:
       general  — fix issues from report.json only
       nis2     — fix NIS2 issues from nis2_report.json only
+      extras   — fix extras issues (Microsoft SSO) from extras_report.json only
       both     — fix everything (default)
     """
     project_path = Path(project_path).resolve()
@@ -211,9 +215,10 @@ def fix(project_path, report, nis2_report, scope, auto, severity, category, rean
         click.secho('What would you like to fix?', bold=True)
         click.echo('  a) general  — quality issues (security, testing, performance, …)')
         click.echo('  b) nis2     — NIS2 Article 21 compliance issues')
-        click.echo('  c) both     — everything (default)')
-        choice = click.prompt('Choice', default='c').strip().lower()
-        scope = {'a': 'general', 'b': 'nis2', 'c': 'both'}.get(choice, 'both')
+        click.echo('  c) extras   — extra checks (Microsoft SSO)')
+        click.echo('  d) both     — everything (default)')
+        choice = click.prompt('Choice', default='d').strip().lower()
+        scope = {'a': 'general', 'b': 'nis2', 'c': 'extras', 'd': 'both'}.get(choice, 'both')
         click.echo()
 
     # Load report(s) and merge results for processing
@@ -237,6 +242,8 @@ def fix(project_path, report, nis2_report, scope, auto, severity, category, rean
             project_name = name
     if scope in ('nis2', 'both'):
         _load(nis2_report, 'NIS2 report')
+    if scope in ('extras', 'both'):
+        _load(extras_report, 'Extras report')
 
     if not merged_results:
         click.secho('❌ No reports loaded. Run: python main.py <project> first.', fg='red')
@@ -266,10 +273,19 @@ def fix(project_path, report, nis2_report, scope, auto, severity, category, rean
 
     click.echo(f'Found {len(issues)} issue(s) to process:\n')
     for i in issues:
-        marker = '🔧' if can_fix_deterministically(i['title']) else ('📝' if needs_new_file(i['title']) else '🤖')
-        click.secho(f'  {marker} [{i["severity"].upper():<8}] {i["title"]}', fg=_severity_color(i['severity']))
+        if can_fix_deterministically(i['title']):
+            marker = '🔧'
+        elif needs_new_file(i['title']):
+            marker = '📝'
+        else:
+            marker = '🤖'
+        manual_flag = ' 📋' if i.get('manual_steps') else ''
+        click.secho(f'  {marker} [{i["severity"].upper():<8}] {i["title"]}{manual_flag}',
+                    fg=_severity_color(i['severity']))
         if i.get('file_path'):
             click.echo(f'           → {i["file_path"]}')
+    if any(i.get('manual_steps') for i in issues):
+        click.echo('\n  📋 = requires manual action after the automated fix (shown at end)')
 
     click.echo()
     if not auto and not click.confirm('Proceed with fixing?', default=True):
@@ -298,6 +314,13 @@ def fix(project_path, report, nis2_report, scope, auto, severity, category, rean
         click.secho(f'\n── {display} ──', bold=True)
         _apply_fix(project_path, file_key, file_issues, auto, fix_log)
 
+    # Collect all manual_steps from issues that were processed
+    manual_steps_list: list[tuple[str, str]] = []
+    for issue in issues:
+        steps = issue.get('manual_steps')
+        if steps:
+            manual_steps_list.append((issue['title'], steps))
+
     # ── Summary ───────────────────────────────────────────────────────────────
     click.echo('\n' + '=' * 60)
     click.secho('🔧 FIX SUMMARY', fg='cyan', bold=True)
@@ -320,6 +343,20 @@ def fix(project_path, report, nis2_report, scope, auto, severity, category, rean
     fix_report_path.parent.mkdir(parents=True, exist_ok=True)
     fix_report_path.write_text(json.dumps(fix_report, indent=2))
     click.echo(f'\n📄 Fix log saved to: {fix_report_path}')
+
+    # ── Manual steps required ─────────────────────────────────────────────────
+    if manual_steps_list:
+        click.echo()
+        click.secho('=' * 60, fg='yellow')
+        click.secho('⚠️  MANUAL STEPS REQUIRED', fg='yellow', bold=True)
+        click.secho('   These cannot be automated — you must do them yourself:', fg='yellow')
+        click.secho('=' * 60, fg='yellow')
+        for title, steps in manual_steps_list:
+            click.secho(f'\n  [{title}]', fg='yellow', bold=True)
+            for line in steps.splitlines():
+                click.echo(f'  {line}')
+        click.echo()
+        click.secho('=' * 60, fg='yellow')
 
     # ── Detect new npm packages ───────────────────────────────────────────────
     _pkg_deps_changed = False
@@ -379,7 +416,7 @@ def fix(project_path, report, nis2_report, scope, auto, severity, category, rean
     if reanalyze and fix_log:
         click.echo('\n🔍 Re-analyzing project...')
         result = subprocess.run(
-            ['python', 'main.py', str(project_path)],
+            ['python', 'main.py', str(project_path), '--scope', 'all'],
             capture_output=True, text=True
         )
         click.echo(result.stdout)
@@ -390,6 +427,8 @@ def fix(project_path, report, nis2_report, scope, auto, severity, category, rean
             score_paths['General'] = (Path(report), before_scores.get('General report', before_score))
         if scope in ('nis2', 'both'):
             score_paths['NIS2'] = (Path(nis2_report), before_scores.get('NIS2 report', before_score))
+        if scope in ('extras', 'both'):
+            score_paths['Extras'] = (Path(extras_report), before_scores.get('Extras report', before_score))
         for label, (path, bs) in score_paths.items():
             if path.exists():
                 after_score = json.loads(path.read_text())['score']['overall']

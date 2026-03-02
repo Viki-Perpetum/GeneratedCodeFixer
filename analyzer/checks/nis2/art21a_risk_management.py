@@ -13,6 +13,7 @@ class Art21aChecker(BaseChecker):
     def run(self):
         self._check_security_policy_exists()
         self._check_vulnerability_disclosure_policy()
+        self._check_risk_analysis_documented()
         self._check_dependabot_or_dependency_scanning()
         self._check_sbom_or_lockfile_present()
         return {'summary': self.get_summary(), 'issues': self.issues}
@@ -49,6 +50,34 @@ class Art21aChecker(BaseChecker):
                 'SECURITY.md exists but contains no vulnerability disclosure procedure.',
                 file_path='SECURITY.md',
                 fix='Add a "Reporting a Vulnerability" section to SECURITY.md.'
+            )
+
+    def _check_risk_analysis_documented(self):
+        """NIS2 requires a formal risk analysis: assets, threats, likelihood/impact, mitigations."""
+        dedicated = [
+            'docs/risk-analysis.md',
+            'docs/risk-management.md',
+            'docs/threats.md',
+            'RISK_ANALYSIS.md',
+            'RISK.md',
+        ]
+        has_dedicated = any(self.file_exists(c) for c in dedicated)
+
+        # Also accept SECURITY.md that covers risk analysis content
+        security_content = self.read_file('SECURITY.md').lower()
+        has_in_security = any(k in security_content for k in (
+            'risk', 'threat model', 'threat analysis', 'asset',
+        ))
+
+        if not has_dedicated and not has_in_security:
+            self.add_issue(
+                'medium',
+                'NIS2 Art.21(2)(a): No documented risk analysis',
+                'NIS2 Art.21(2)(a) requires a formal risk analysis identifying assets at risk, '
+                'threats, likelihood/impact ratings, and mitigations. No risk analysis document found.',
+                fix='Create docs/risk-analysis.md identifying: key assets (database, user data, '
+                    'auth system), threats (data breach, service outage, account takeover), '
+                    'their likelihood and impact, and the mitigations in place for each.'
             )
 
     def _check_dependabot_or_dependency_scanning(self):

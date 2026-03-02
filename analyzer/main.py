@@ -28,28 +28,60 @@ from checks.nis2 import (
     Art21jChecker,
     AuditLoggingChecker,
 )
+from checks.extras import MicrosoftSsoChecker
+
+
+SCOPE_CHOICES = ['general', 'nis2', 'extras', 'all']
+
+
+def show_scope_menu() -> str:
+    """Display an interactive scope selection menu and return the chosen scope."""
+    click.echo()
+    click.secho("╔══════════════════════════════════════════════╗", fg='cyan')
+    click.secho("║         Lovable Analyzer — Scope             ║", fg='cyan')
+    click.secho("╠══════════════════════════════════════════════╣", fg='cyan')
+    click.secho("║  a) General   (security, testing, perf, …)  ║", fg='white')
+    click.secho("║  b) NIS2      (Article 21 compliance)       ║", fg='white')
+    click.secho("║  c) Extras    (Microsoft SSO)               ║", fg='white')
+    click.secho("║  d) All                                     ║", fg='white')
+    click.secho("╚══════════════════════════════════════════════╝", fg='cyan')
+    click.echo()
+
+    mapping = {'a': 'general', 'b': 'nis2', 'c': 'extras', 'd': 'all'}
+    choice = click.prompt("Keuze", default='d', type=click.Choice(list(mapping.keys()), case_sensitive=False))
+    return mapping[choice.lower()]
 
 
 @click.command()
 @click.argument('project_path', type=click.Path(exists=True))
 @click.option('--output', '-o', default='output/report.json', help='General report output path')
 @click.option('--nis2-output', default='output/nis2_report.json', help='NIS2 report output path')
+@click.option('--extras-output', default='output/extras_report.json', help='Extras report output path')
+@click.option('--scope', type=click.Choice(SCOPE_CHOICES, case_sensitive=False), default=None,
+              help='Skip interactive menu and run a specific scope (general|nis2|extras|all)')
 @click.option('--verbose', '-v', is_flag=True, help='Verbose output')
-def analyze(project_path, output, nis2_output, verbose):
+def analyze(project_path, output, nis2_output, extras_output, scope, verbose):
     """Analyze a Lovable-generated React project for quality issues."""
 
     click.secho(f"\n🔍 Analyzing Lovable Project: {project_path}\n", fg='cyan', bold=True)
 
+    # Determine scope: CLI flag or interactive menu
+    if scope is None:
+        scope = show_scope_menu()
+
     project_path = Path(project_path).resolve()
 
-    # Initialize checkers
-    checkers = {
+    # Define checker groups
+    general_checkers = {
         'security': SecurityChecker(project_path, verbose),
         'testing': TestingChecker(project_path, verbose),
         'performance': PerformanceChecker(project_path, verbose),
         'validation': ValidationChecker(project_path, verbose),
         'infrastructure': InfrastructureChecker(project_path, verbose),
         'audit': AuditChecker(project_path, verbose),
+    }
+
+    nis2_checkers = {
         'nis2_art21a_risk':        Art21aChecker(project_path, verbose),
         'nis2_art21b_incident':    Art21bChecker(project_path, verbose),
         'nis2_art21c_continuity':  Art21cChecker(project_path, verbose),
@@ -64,16 +96,27 @@ def analyze(project_path, output, nis2_output, verbose):
         'nis2_audit':              AuditLoggingChecker(project_path, verbose),
     }
 
-    # Run all checks
-    results = {}
-    for name, checker in checkers.items():
-        click.echo(f"Running {name} checks...", nl=False)
-        results[name] = checker.run()
-        click.secho(" ✓", fg='green')
+    extras_checkers = {
+        'extras_microsoft_sso': MicrosoftSsoChecker(project_path, verbose),
+    }
 
-    # Split into general vs NIS2
-    general_results = {k: v for k, v in results.items() if not k.startswith('nis2_')}
-    nis2_results    = {k: v for k, v in results.items() if k.startswith('nis2_')}
+    # Select which groups to run
+    run_general = scope in ('general', 'all')
+    run_nis2    = scope in ('nis2', 'all')
+    run_extras  = scope in ('extras', 'all')
+
+    # Run selected checks
+    def run_group(checkers: dict) -> dict:
+        results = {}
+        for name, checker in checkers.items():
+            click.echo(f"Running {name} checks...", nl=False)
+            results[name] = checker.run()
+            click.secho(" ✓", fg='green')
+        return results
+
+    general_results = run_group(general_checkers) if run_general else {}
+    nis2_results    = run_group(nis2_checkers)    if run_nis2    else {}
+    extras_results  = run_group(extras_checkers)  if run_extras  else {}
 
     # Score helpers
     def category_score(summary: dict) -> float:
@@ -115,20 +158,6 @@ def analyze(project_path, output, nis2_output, verbose):
         'analyzer_version': '1.0.0',
     }
 
-    general_report = build_report(general_results, {**base_meta, 'report_type': 'general'})
-    nis2_report    = build_report(nis2_results,    {**base_meta, 'report_type': 'nis2'})
-
-    # Save reports
-    output_path      = Path(output)
-    nis2_output_path = Path(nis2_output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    nis2_output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    with open(output_path, 'w') as f:
-        json.dump(general_report, f, indent=2)
-    with open(nis2_output_path, 'w') as f:
-        json.dump(nis2_report, f, indent=2)
-
     # Print summary helper
     def print_section(title: str, report: dict, color: str):
         sc = report['score']
@@ -153,11 +182,21 @@ def analyze(project_path, output, nis2_output, verbose):
         if sc['low'] > 0:
             click.echo(f"  •  {sc['low']} Low")
 
-    print_section("GENERAL REPORT", general_report, 'cyan')
-    click.echo(f"\n📄 Saved to: {output_path}")
+    def save_report(subset, report_type, output_path, title, color):
+        if not subset:
+            return
+        report = build_report(subset, {**base_meta, 'report_type': report_type})
+        path = Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'w') as f:
+            json.dump(report, f, indent=2)
+        print_section(title, report, color)
+        click.echo(f"\n📄 Saved to: {path}")
 
-    print_section("NIS2 COMPLIANCE REPORT", nis2_report, 'magenta')
-    click.echo(f"\n📄 Saved to: {nis2_output_path}")
+    # Build, save, and print each report
+    save_report(general_results, 'general', output,        'GENERAL REPORT',          'cyan')
+    save_report(nis2_results,    'nis2',    nis2_output,   'NIS2 COMPLIANCE REPORT',  'magenta')
+    save_report(extras_results,  'extras',  extras_output, 'EXTRAS REPORT',           'blue')
 
     click.echo("=" * 60 + "\n")
 

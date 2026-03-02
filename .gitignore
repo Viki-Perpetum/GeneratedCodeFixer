@@ -33,6 +33,9 @@ Thumbs.db
 analyzer/output/*.json
 !analyzer/output/.gitkeep
 
+#windows files
+*Zone.Identifier
+
 # Environment
 .env
 .env.local

@@ -833,6 +833,51 @@ def fix_husky_precommit(project_path: Path) -> str:
     return ', '.join(created) if created else 'Husky pre-commit already configured'
 
 
+def fix_msal_packages(project_path: Path) -> str:
+    """Add @azure/msal-browser and @azure/msal-react to package.json dependencies."""
+    pkg_path = project_path / 'package.json'
+    if not pkg_path.exists():
+        return 'package.json not found, skipping'
+    pkg = json.loads(pkg_path.read_text())
+    deps = pkg.setdefault('dependencies', {})
+    added = []
+    for dep, ver in [('@azure/msal-browser', '^3.0.0'), ('@azure/msal-react', '^2.0.0')]:
+        if dep not in deps and dep not in pkg.get('devDependencies', {}):
+            deps[dep] = ver
+            added.append(dep)
+    if added:
+        pkg_path.write_text(json.dumps(pkg, indent=2))
+        return f'Added to dependencies: {", ".join(added)} (run npm install to complete)'
+    return 'MSAL packages already present in package.json'
+
+
+def fix_azure_env_vars(project_path: Path) -> str:
+    """Add Azure AD env var placeholders to .env.example."""
+    example_path = project_path / '.env.example'
+    azure_vars = (
+        '\n# Microsoft SSO (Azure AD / Entra ID)\n'
+        'VITE_AZURE_CLIENT_ID=your_azure_app_registration_client_id_here\n'
+        'VITE_AZURE_TENANT_ID=your_azure_tenant_id_here\n'
+        'VITE_AZURE_REDIRECT_URI=http://localhost:5173\n'
+    )
+
+    if example_path.exists():
+        content = example_path.read_text(encoding='utf-8')
+        if 'AZURE_CLIENT_ID' in content:
+            return 'Azure env vars already present in .env.example'
+        example_path.write_text(content.rstrip() + azure_vars, encoding='utf-8')
+        return 'Added Azure AD env vars to .env.example'
+
+    # Create .env.example if it doesn't exist
+    example_path.write_text(
+        '# Environment Variables\n'
+        '# Copy this file to .env and fill in the values\n'
+        + azure_vars,
+        encoding='utf-8',
+    )
+    return 'Created .env.example with Azure AD env var placeholders'
+
+
 def fix_remove_console_logs(project_path: Path) -> str:
     """Remove single-line console.log/debug/warn and debugger statements from source files."""
     src = project_path / 'src'
@@ -918,6 +963,11 @@ DETERMINISTIC_FIXES: dict[str, callable] = {
     'NIS2 Art.21(2)(g): No linting configuration found':            fix_eslint_config,
     'NIS2 Art.21(2)(g): No pre-commit hooks configured':            fix_husky_precommit,
     'NIS2 Art.21(2)(g): Debug statements in production source files': fix_remove_console_logs,
+    # Extras — Microsoft SSO
+    'Microsoft SSO: @azure/msal-browser not installed':  fix_msal_packages,
+    'Microsoft SSO: @azure/msal-react not installed':    fix_msal_packages,
+    'Microsoft SSO: Azure Client ID not configured':     fix_azure_env_vars,
+    'Microsoft SSO: Azure Tenant ID not configured':     fix_azure_env_vars,
 }
 
 

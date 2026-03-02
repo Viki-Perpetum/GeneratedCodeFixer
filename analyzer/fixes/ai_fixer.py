@@ -12,8 +12,16 @@ NEW_FILE_ISSUES = {
     'No error boundaries',
     'No test files found',
     'NIS2 Art.21(2)(e): No tests for authentication logic',
+    # MFA components — need brand-new UI files, not edits to existing ones
+    'NIS2 Art.21(2)(j): MFA enrollment component missing',
+    'NIS2 Art.21(2)(j): MFA challenge component missing',
+    # Audit logging migration — needs a new SQL file
+    'NIS2 Audit: audit_events table not defined in migrations',
     # 'No test framework installed' is intentionally NOT here:
     # it has file_path='package.json' in the checker and is handled as an AI edit.
+    # Extras — Microsoft SSO (new files)
+    'Microsoft SSO: No MSAL configuration found',
+    'Microsoft SSO: No useMsal hook found',
 }
 
 # Map issue title → specific instruction for Claude
@@ -193,6 +201,41 @@ ISSUE_INSTRUCTIONS: dict[str, str] = {
         'Find GOTRUE_MAILER_AUTOCONFIRM in docker-compose.yml and set it to "false". '
         'This ensures users must verify their email address before their account is active.'
     ),
+    'NIS2 Art.21(2)(j): MFA enrollment not connected to any page': (
+        'Add MFA enrollment to this page so users can VISIBLY set up two-factor authentication. '
+        'CRITICAL: Do NOT invent new import paths — use the same patterns already in this file. '
+        'Import MFAEnrollment using the correct relative path to src/components/auth/MFAEnrollment. '
+        'Add a clearly visible "Two-Factor Authentication" card/section with: '
+        '(1) a heading "Two-Factor Authentication (MFA)", '
+        '(2) a short description "Protect your account with an authenticator app (Google Authenticator, Authy)", '
+        '(3) <MFAEnrollment onSuccess={() => toast.success("MFA enabled successfully")} /> rendered UNCONDITIONALLY — '
+        'do NOT hide it behind an "if already enrolled" check, users need to see it to set it up. '
+        'Place this section PROMINENTLY — at the top of the security/account section, not collapsed or hidden.'
+    ),
+    'NIS2 Art.21(2)(j): MFA setup not reachable from navigation': (
+        'This is a navigation/sidebar file. Add a "Security" menu item that links to "/security". '
+        'CRITICAL: Do NOT invent new import paths — look at how existing nav items are defined in this file '
+        'and follow the exact same pattern (same icon library, same component structure). '
+        'Find the section where other navigation items are listed (e.g. Dashboard, Settings). '
+        'Add a new item: label="Security", icon=ShieldCheck (or equivalent from the icon library used), '
+        'href/to="/security". Place it near other user-level items, NOT in the admin section. '
+        'If this is App.tsx instead of a sidebar, add BOTH: '
+        '(1) a /security route that renders <MFAEnrollment /> wrapped in a page layout, '
+        '(2) and make sure the sidebar/nav already has or will have a link to it.'
+    ),
+    'NIS2 Art.21(2)(j): MFA challenge not wired into router': (
+        'Add an MFA challenge route to this router/App file. '
+        'CRITICAL: Do NOT invent new import paths. Look at the existing imports at the top '
+        'of this file — use the exact same supabase import that is already there. '
+        'If supabase is not imported yet, add it using the path from other hooks in the project '
+        '(typically "@/integrations/supabase/client"). '
+        'Import MFAChallenge using a relative path to src/components/auth/MFAChallenge. '
+        'Add a route at path="/mfa-challenge" that renders <MFAChallenge '
+        'onSuccess={() => navigate("/")} onCancel={() => supabase.auth.signOut()} />. '
+        'In the existing sign-in handler or auth state change listener, after a successful login '
+        'call supabase.auth.mfa.getAuthenticatorAssuranceLevel() — if currentLevel is "aal1" '
+        'and nextLevel is "aal2", navigate to "/mfa-challenge" instead of the home page.'
+    ),
 
     # ── NIS2 Art.21(2)(g) / cyber hygiene ────────────────────────────────────
     'NIS2 Art.21(2)(g): Default or weak database password in use': (
@@ -261,6 +304,32 @@ ISSUE_INSTRUCTIONS: dict[str, str] = {
         'ip_address: null, metadata: {} }); '
         'Use fire-and-forget (no await).'
     ),
+    # ── Extras — Microsoft SSO ──────────────────────────────────────────────
+    'Microsoft SSO: No MSAL configuration found': (
+        'Create src/authConfig.ts with MSAL configuration for Azure AD / Entra ID.'
+    ),
+    'Microsoft SSO: No useMsal hook found': (
+        'Create a login component that uses the useMsal hook from @azure/msal-react.'
+    ),
+    'Microsoft SSO: No login method invoked': (
+        'Add a loginPopup or loginRedirect call to the sign-in button handler. '
+        'Import { useMsal } from "@azure/msal-react" and call instance.loginPopup() '
+        'or instance.loginRedirect() when the user clicks the sign-in button.'
+    ),
+    'Microsoft SSO: No redirectUri configured in MSAL config': (
+        'Add redirectUri to the MSAL auth configuration: '
+        'redirectUri: import.meta.env.VITE_AZURE_REDIRECT_URI || window.location.origin'
+    ),
+    'Microsoft SSO: Auth tokens manually stored in localStorage': (
+        'Remove manual localStorage.setItem calls for tokens. '
+        'MSAL manages token caching internally — use acquireTokenSilent() instead.'
+    ),
+    'Microsoft SSO: MSAL cacheLocation set to localStorage': (
+        'Change cacheLocation from "localStorage" to "sessionStorage" in the MSAL '
+        'config cache section. sessionStorage is more secure as tokens are cleared '
+        'when the browser is closed.'
+    ),
+
     'NIS2 Audit: Failed login attempts not logged': (
         'In the catch block of supabase.auth.signInWithPassword, before (or after) any '
         'existing error handling, insert a row: '
@@ -301,6 +370,13 @@ def _get_instruction(issue: dict) -> str:
     return issue.get('fix', 'Apply the suggested fix.')
 
 
+def _detect_supabase_import(content: str) -> str:
+    """Return the supabase client import path already in use in this file."""
+    import re
+    m = re.search(r'from\s+["\'](@/[^"\']*supabase[^"\']*)["\']', content)
+    return m.group(1) if m else '@/integrations/supabase/client'
+
+
 def _build_prompt(file_path: str, file_extension: str, content: str, issues: list[dict]) -> str:
     issue_lines = '\n'.join(
         f'  {i+1}. [{iss["severity"].upper()}] {iss["title"]}\n'
@@ -309,9 +385,13 @@ def _build_prompt(file_path: str, file_extension: str, content: str, issues: lis
         for i, iss in enumerate(issues)
     )
 
+    supabase_path = _detect_supabase_import(content)
+
     return f"""You are a senior React/TypeScript engineer fixing production code issues.
 
 FILE: {file_path}
+SUPABASE CLIENT IMPORT PATH: {supabase_path}
+(If you need to import supabase, use ONLY this path — never invent a different one)
 
 ISSUES TO FIX (fix ALL of them):
 {issue_lines}
@@ -326,6 +406,7 @@ RULES:
 - Do NOT break any existing functionality
 - Do NOT add unrelated changes, comments, or console.logs
 - Do NOT wrap your response in markdown code blocks
+- When adding imports, match the import style already present in the file exactly
 - Return ONLY the complete, fixed file content — nothing else"""
 
 
@@ -403,6 +484,137 @@ def _build_new_file_prompt(issue: dict, project_path: Path) -> tuple[str, str]:
         )
         return path, prompt
 
+    if title == 'NIS2 Art.21(2)(j): MFA enrollment component missing':
+        use_auth_p = project_path / 'src' / 'hooks' / 'useAuth.tsx'
+        use_auth = use_auth_p.read_text(encoding='utf-8')[:1500] if use_auth_p.exists() else ''
+        path = 'src/components/auth/MFAEnrollment.tsx'
+        prompt = (
+            'Write a complete React TypeScript component for MFA TOTP enrollment using Supabase Auth.\n\n'
+            'EXISTING useAuth.tsx (for supabase import path and type context):\n'
+            f'{use_auth}\n\n'
+            'Requirements:\n'
+            '- File: src/components/auth/MFAEnrollment.tsx\n'
+            '- Use the same supabase client import path as useAuth.tsx above\n'
+            '- On mount call supabase.auth.mfa.enroll({ factorType: "totp" }) to get the QR code URI\n'
+            '- Render the QR code as <img src={qrCode} alt="Scan with authenticator app" />\n'
+            '- Also show the raw TOTP secret as selectable text for manual entry\n'
+            '- Include a controlled <input> for the 6-digit verification code\n'
+            '- On submit call supabase.auth.mfa.challengeAndVerify({ factorId, code })\n'
+            '- Show clear success/error feedback (inline message or toast)\n'
+            '- Accept prop: onSuccess?: () => void — call it after successful enrollment\n'
+            '- Use shadcn/ui (Button, Input, Card, Label) if imports resolve, otherwise plain HTML\n'
+            '- Export the component as default AND as named MFAEnrollment\n'
+            'Return ONLY the TypeScript file content, no markdown fences, no explanation.'
+        )
+        return path, prompt
+
+    if title == 'NIS2 Art.21(2)(j): MFA challenge component missing':
+        use_auth_p = project_path / 'src' / 'hooks' / 'useAuth.tsx'
+        use_auth = use_auth_p.read_text(encoding='utf-8')[:1500] if use_auth_p.exists() else ''
+        path = 'src/components/auth/MFAChallenge.tsx'
+        prompt = (
+            'Write a complete React TypeScript component for the MFA TOTP challenge step '
+            '(shown immediately after password login when the user has MFA enrolled).\n\n'
+            'EXISTING useAuth.tsx (for supabase import path and type context):\n'
+            f'{use_auth}\n\n'
+            'Requirements:\n'
+            '- File: src/components/auth/MFAChallenge.tsx\n'
+            '- Use the same supabase client import path as useAuth.tsx above\n'
+            '- On mount call supabase.auth.mfa.listFactors() to find the TOTP factor\n'
+            '- Create a challenge: supabase.auth.mfa.challenge({ factorId })\n'
+            '- Include a controlled <input> for the 6-digit TOTP code\n'
+            '- On submit call supabase.auth.mfa.verify({ factorId, challengeId, code })\n'
+            '- On success call onSuccess() prop\n'
+            '- On error show a clear retry-able error message\n'
+            '- Accept props: onSuccess: () => void, onCancel?: () => void\n'
+            '- Use shadcn/ui (Button, Input, Card, Label) if imports resolve, otherwise plain HTML\n'
+            '- Export the component as default AND as named MFAChallenge\n'
+            'Return ONLY the TypeScript file content, no markdown fences, no explanation.'
+        )
+        return path, prompt
+
+    if title == 'NIS2 Audit: audit_events table not defined in migrations':
+        from datetime import datetime as _dt
+        timestamp = _dt.now().strftime('%Y%m%d%H%M%S')
+        path = f'supabase/migrations/{timestamp}_create_audit_logs.sql'
+        prompt = (
+            'Write a PostgreSQL migration file that creates an audit_events table for a Supabase project.\n\n'
+            'Requirements:\n'
+            '- Table: public.audit_events\n'
+            '- Columns: id UUID PK (gen_random_uuid()), user_id UUID (references auth.users, nullable),\n'
+            '  action TEXT NOT NULL, entity_type TEXT, entity_id TEXT,\n'
+            '  metadata JSONB DEFAULT \'{}\', ip_address TEXT, user_agent TEXT,\n'
+            '  created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL\n'
+            '- Enable Row Level Security\n'
+            '- RLS SELECT policy: authenticated users can read their own rows (auth.uid() = user_id)\n'
+            '- RLS INSERT policy: authenticated users and service_role can insert\n'
+            '- NO UPDATE or DELETE RLS policies (append-only)\n'
+            '- BEFORE UPDATE OR DELETE trigger that raises an exception (immutability enforcement)\n'
+            '- Indexes on: user_id, action, created_at\n'
+            '- Include a commented-out pg_cron retention snippet that deletes rows older than 13 months\n'
+            '- Use CREATE TABLE IF NOT EXISTS and CREATE INDEX IF NOT EXISTS everywhere\n'
+            'Return ONLY the SQL content, no markdown fences, no explanation.'
+        )
+        return path, prompt
+
+    # ── Extras — Microsoft SSO ──────────────────────────────────────────────
+    if title == 'Microsoft SSO: No MSAL configuration found':
+        path = 'src/authConfig.ts'
+        prompt = (
+            'Write a complete TypeScript MSAL configuration file for a React SPA '
+            'using Azure AD / Entra ID.\n\n'
+            'Requirements:\n'
+            '- File: src/authConfig.ts\n'
+            '- Import { Configuration, LogLevel } from "@azure/msal-browser"\n'
+            '- Export const msalConfig: Configuration with:\n'
+            '  - auth.clientId from import.meta.env.VITE_AZURE_CLIENT_ID\n'
+            '  - auth.authority using import.meta.env.VITE_AZURE_TENANT_ID\n'
+            '    (format: https://login.microsoftonline.com/{tenantId})\n'
+            '  - auth.redirectUri from import.meta.env.VITE_AZURE_REDIRECT_URI '
+            '    or fallback to window.location.origin\n'
+            '  - cache.cacheLocation: "sessionStorage" (more secure than localStorage)\n'
+            '  - system.loggerOptions with LogLevel.Warning in production\n'
+            '- Export const loginRequest with scopes: ["User.Read"]\n'
+            '- Export const graphConfig with graphMeEndpoint: "https://graph.microsoft.com/v1.0/me"\n'
+            '- Add JSDoc comments explaining each section\n'
+            'Return ONLY the TypeScript file content, no markdown fences, no explanation.'
+        )
+        return path, prompt
+
+    if title == 'Microsoft SSO: No useMsal hook found':
+        # Read main entry point for context
+        main_tsx = project_path / 'src' / 'main.tsx'
+        app_tsx = project_path / 'src' / 'App.tsx'
+        context_parts = []
+        for p in (main_tsx, app_tsx):
+            if p.exists():
+                rel = p.relative_to(project_path)
+                context_parts.append(f'// {rel}\n{p.read_text(encoding="utf-8")[:2000]}')
+        context = '\n\n'.join(context_parts) or '// No main.tsx or App.tsx found.'
+
+        path = 'src/components/auth/MicrosoftLoginButton.tsx'
+        prompt = (
+            'Write a React TypeScript Microsoft SSO login button component.\n\n'
+            'EXISTING SOURCE FILES (for import style context):\n'
+            f'{context}\n\n'
+            'Requirements:\n'
+            '- File: src/components/auth/MicrosoftLoginButton.tsx\n'
+            '- Import { useMsal, useIsAuthenticated } from "@azure/msal-react"\n'
+            '- Import { loginRequest } from "../../authConfig"\n'
+            '- Create a component that shows:\n'
+            '  - A "Sign in with Microsoft" button when not authenticated\n'
+            '  - User display name + "Sign out" button when authenticated\n'
+            '- Use instance.loginPopup(loginRequest) for sign-in\n'
+            '- Use instance.logoutPopup() for sign-out\n'
+            '- Handle loading and error states gracefully\n'
+            '- Style with Tailwind CSS classes\n'
+            '- Include the Microsoft logo SVG inline or as a simple icon\n'
+            '- Accept optional props: onLoginSuccess?: () => void, className?: string\n'
+            '- Export as default AND named MicrosoftLoginButton\n'
+            'Return ONLY the TypeScript file content, no markdown fences, no explanation.'
+        )
+        return path, prompt
+
     # Generic fallback
     return '', ''
 
@@ -440,15 +652,17 @@ def _call_claude(client: anthropic.Anthropic, model: str, max_tokens: int, promp
         except anthropic.APIConnectionError:
             raise AIFixError('Cannot reach Anthropic API. Check your internet connection.')
         except anthropic.APIStatusError as e:
-            if e.status_code == 529 and attempt < max_retries - 1:
-                wait = 10 * (attempt + 1)
-                print(f'  ⚠  Anthropic API overloaded, retrying in {wait}s '
-                      f'(attempt {attempt + 1}/{max_retries})...')
-                time.sleep(wait)
-                continue
-            raise AIFixError(
-                f'Anthropic API overloaded (529). Try again in a minute.'
-            ) from e
+            if e.status_code == 529:
+                if attempt < max_retries - 1:
+                    wait = 5 * (attempt + 1)
+                    print(f'  ⚠  Anthropic API overloaded, retrying in {wait}s '
+                          f'(attempt {attempt + 1}/{max_retries})...')
+                    time.sleep(wait)
+                    continue
+                raise AIFixError(
+                    'Anthropic API overloaded (529). Try again in a minute.'
+                ) from e
+            raise AIFixError(f'Anthropic API error {e.status_code}: {e}') from e
 
 
 def _strip_fences(text: str) -> str:
@@ -459,11 +673,31 @@ def _strip_fences(text: str) -> str:
     return text
 
 
+_MODEL_FALLBACK_CHAIN = [
+    'claude-haiku-4-5-20251001',   # cheapest, try first
+    'claude-sonnet-4-6',           # fallback if haiku is overloaded
+]
+
+
+def _call_with_fallback(client: anthropic.Anthropic, max_tokens: int, prompt: str) -> str:
+    """Try each model in the fallback chain, moving to the next on 529 overload."""
+    last_err: AIFixError | None = None
+    for model in _MODEL_FALLBACK_CHAIN:
+        try:
+            return _call_claude(client, model, max_tokens, prompt)
+        except AIFixError as e:
+            if 'overloaded' in str(e).lower():
+                print(f'  ⚠  {model} overloaded, trying next model...')
+                last_err = e
+                continue
+            raise
+    raise last_err  # type: ignore[misc]
+
+
 def fix_file_with_claude(
     project_path: Path,
     file_path: str,
     issues: list[dict],
-    model: str = 'claude-haiku-4-5-20251001',
 ) -> str:
     """
     Send one file + all its issues to Claude.
@@ -477,13 +711,12 @@ def fix_file_with_claude(
     ext = Path(file_path).suffix.lstrip('.')
 
     prompt = _build_prompt(file_path, ext, content, issues)
-    return _strip_fences(_call_claude(client, model, 8096, prompt))
+    return _strip_fences(_call_with_fallback(client, 8096, prompt))
 
 
 def create_new_file_with_claude(
     project_path: Path,
     issue: dict,
-    model: str = 'claude-haiku-4-5-20251001',
 ) -> tuple[str, str]:
     """
     For issues that need a new file (e.g. ErrorBoundary).
@@ -496,7 +729,7 @@ def create_new_file_with_claude(
     if not file_path:
         return '', ''
 
-    content = _strip_fences(_call_claude(client, model, 4096, prompt))
+    content = _strip_fences(_call_with_fallback(client, 4096, prompt))
 
     return file_path, content
 

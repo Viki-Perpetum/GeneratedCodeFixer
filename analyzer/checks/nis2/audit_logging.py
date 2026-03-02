@@ -14,6 +14,7 @@ class AuditLoggingChecker(BaseChecker):
     """NIS2 Supplementary - Audit Logging & Monitoring"""
 
     def run(self):
+        self._check_audit_logs_migration()
         self._check_audit_events_table_written()
         self._check_login_events_audited()
         self._check_logout_events_audited()
@@ -30,6 +31,38 @@ class AuditLoggingChecker(BaseChecker):
         files = self.find_files('src/**/*.ts') + self.find_files('src/**/*.tsx')
         return '\n'.join(self.read_file(f) for f in files)
 
+    # ── Database migration ────────────────────────────────────────────────────
+
+    def _check_audit_logs_migration(self):
+        """The audit_events table must exist as a migration/schema file."""
+        # Check Supabase migrations directory
+        migration_files = self.find_files('supabase/migrations/*.sql')
+        has_migration = any(
+            'audit' in f.read_text(encoding='utf-8', errors='replace').lower()
+            for f in migration_files
+        ) if migration_files else False
+
+        # Also accept it in the legacy init schema path
+        schema = self.read_file('volumes/db/init/99-app-schema.sql')
+        has_schema = 'audit_events' in schema if schema else False
+
+        if not has_migration and not has_schema:
+            self.add_issue(
+                'critical',
+                'NIS2 Audit: audit_events table not defined in migrations',
+                'No SQL migration defining the audit_events table found in supabase/migrations/. '
+                'Without the table the audit logging calls in useAuth.tsx will silently fail. '
+                'The fixer will generate the migration file.',
+                fix='Generate supabase/migrations/<timestamp>_create_audit_logs.sql',
+                manual_steps=(
+                    '1. Apply the migration so the table actually exists in your database:\n'
+                    '   • Local Supabase: npx supabase db push  (or supabase db push)\n'
+                    '   • Supabase cloud: Dashboard → SQL Editor → paste the migration SQL and run it\n'
+                    '   • Local Docker stack: connect to the DB and run the SQL file manually:\n'
+                    '     docker exec -i project1-db psql -U postgres < supabase/migrations/*_create_audit_logs.sql'
+                )
+            )
+
     # ── Audit Events Written ──────────────────────────────────────────────────
 
     def _check_audit_events_table_written(self):
@@ -38,8 +71,14 @@ class AuditLoggingChecker(BaseChecker):
             self.add_issue(
                 'critical',
                 'NIS2 Audit: Audit log never written',
-                'audit_events table exists in schema but no code inserts into it.',
-                fix='Create an auditLog(action, entity, data) helper and call it on all mutations.'
+                'No code inserts into audit_events. The fixer adds auth-event logging to useAuth.tsx '
+                'but you must apply the DB migration so the table exists first.',
+                fix='Create an auditLog(action, entity, data) helper and call it on all mutations.',
+                manual_steps=(
+                    '1. Apply the audit_events migration to your database (see migration issue)\n'
+                    '2. For data mutations (not just auth): wrap .insert()/.update()/.delete() '
+                    'calls with auditLog() in your service/hook files'
+                )
             )
 
     def _check_login_events_audited(self):
@@ -49,9 +88,11 @@ class AuditLoggingChecker(BaseChecker):
             self.add_issue(
                 'high',
                 'NIS2 Audit: Login events not recorded in audit log',
-                'Successful logins must create an audit_events record.',
+                'Successful logins must create an audit_events record. '
+                'The fixer will add this to useAuth.tsx — but the DB table must exist first.',
                 file_path='src/hooks/useAuth.tsx',
-                fix="After signInWithPassword(), insert audit_events row with action='login'."
+                fix="After signInWithPassword(), insert audit_events row with action='login'.",
+                manual_steps='Apply the audit_events migration before testing (see migration issue above)'
             )
 
     def _check_logout_events_audited(self):
@@ -63,7 +104,8 @@ class AuditLoggingChecker(BaseChecker):
                 'NIS2 Audit: Logout events not recorded in audit log',
                 'Every logout must create an audit_events record.',
                 file_path='src/hooks/useAuth.tsx',
-                fix="Before supabase.auth.signOut(), insert audit_events row with action='logout'."
+                fix="Before supabase.auth.signOut(), insert audit_events row with action='logout'.",
+                manual_steps='Apply the audit_events migration before testing (see migration issue above)'
             )
 
     def _check_failed_login_audited(self):

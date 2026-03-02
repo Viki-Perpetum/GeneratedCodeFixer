@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(wsl -d Ubuntu-24.04 -- mkdir -p /home/viki/lovable-analyzer/analyzer/checks/extras)",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && python3 -c ''from checks.extras import MicrosoftSsoChecker; print\\(\"\"Import OK\"\"\\)''\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && python3 -c ''import main; print\\(\"\"main.py imports OK\"\"\\)''\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && python3 main.py --help\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && python3 main.py /home/viki/Project1 --scope extras\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cat /home/viki/lovable-analyzer/analyzer/output/extras_report.json | python3 -m json.tool | head -60\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && python3 main.py /home/viki/Project1 --scope all 2>&1 | tail -20\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && python3 main.py /home/viki/Project1 --scope general 2>&1 | grep -E ''\\(Running|REPORT|Saved\\)''\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && python3 -c ''from fixes.deterministic import can_fix_deterministically, apply_deterministic_fix; print\\(\"\"deterministic OK\"\"\\); from fixes.ai_fixer import needs_new_file, NEW_FILE_ISSUES, ISSUE_INSTRUCTIONS; print\\(\"\"ai_fixer OK\"\"\\); print\\(\"\"SSO in NEW_FILE:\"\", any\\(\"\"Microsoft SSO\"\" in k for k in NEW_FILE_ISSUES\\)\\); print\\(\"\"SSO in INSTRUCTIONS:\"\", any\\(\"\"Microsoft SSO\"\" in k for k in ISSUE_INSTRUCTIONS\\)\\)''\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && source venv/bin/activate && python3 -c ''from fixes.deterministic import can_fix_deterministically, DETERMINISTIC_FIXES; print\\(\"\"deterministic OK\"\"\\); sso_keys = [k for k in DETERMINISTIC_FIXES if \"\"Microsoft SSO\"\" in k]; print\\(f\"\"SSO deterministic fixes: {sso_keys}\"\"\\); from fixes.ai_fixer import needs_new_file, NEW_FILE_ISSUES, ISSUE_INSTRUCTIONS; print\\(\"\"ai_fixer OK\"\"\\); sso_new = [k for k in NEW_FILE_ISSUES if \"\"Microsoft SSO\"\" in k]; sso_instr = [k for k in ISSUE_INSTRUCTIONS if \"\"Microsoft SSO\"\" in k]; print\\(f\"\"SSO new file issues: {sso_new}\"\"\\); print\\(f\"\"SSO AI instructions: {sso_instr}\"\"\\)''\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && source venv/bin/activate && python3 fixer.py --help\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && source venv/bin/activate && echo ''n'' | python3 fixer.py /home/viki/Project1 --scope extras --no-reanalyze 2>&1 || true\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && source venv/bin/activate && echo ''n'' | python3 fixer.py /home/viki/Project1 --scope extras 2>&1 || true\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && source venv/bin/activate && python3 main.py /home/viki/Project1 --scope extras 2>&1\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && source venv/bin/activate && python3 main.py /home/viki/Project1 --scope extras\")",
+      "Bash(wsl -d Ubuntu-24.04 -- bash -c \"cd /home/viki/lovable-analyzer/analyzer && python3 -c \"\":*)",
+      "Bash(wsl -d:*)"
+    ]
+  }
+}

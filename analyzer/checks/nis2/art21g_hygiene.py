@@ -15,6 +15,7 @@ class Art21gChecker(BaseChecker):
     def run(self):
         self._check_no_default_passwords()
         self._check_security_training_documented()
+        self._check_phishing_resistance()
         self._check_secure_coding_guidelines_exist()
         self._check_linting_configured()
         self._check_precommit_hooks_configured()
@@ -70,6 +71,50 @@ class Art21gChecker(BaseChecker):
                     'secure password practices, incident reporting procedure, '
                     'and acceptable use policy. Schedule annual refreshers.'
             )
+
+    def _check_phishing_resistance(self):
+        """Phishing is the top initial-access vector. NIS2 Art.21(2)(g) requires documented
+        phishing awareness AND technical controls (MFA, link-based password reset)."""
+        doc_candidates = [
+            'docs/security-training.md',
+            'docs/security-awareness.md',
+            'docs/phishing.md',
+            'SECURITY.md',
+        ]
+        has_phishing_docs = any(
+            'phishing' in self.read_file(c).lower()
+            for c in doc_candidates
+            if self.file_exists(c)
+        )
+        if not has_phishing_docs:
+            self.add_issue(
+                'medium',
+                'NIS2 Art.21(2)(g): No phishing awareness documentation',
+                'NIS2 Art.21(2)(g) requires documented phishing resistance measures. '
+                'No phishing awareness content found in SECURITY.md or training documentation.',
+                fix='Add a phishing awareness section to SECURITY.md or docs/security-training.md '
+                    'covering: how to recognise phishing emails, suspicious link policy, '
+                    'MFA as the primary phishing mitigation, and how to report suspected phishing.'
+            )
+
+        # Technical control: password reset must use a secure link, not email the actual password
+        auth_content = self.read_file('src/hooks/useAuth.tsx')
+        if auth_content:
+            sends_password_in_email = (
+                re.search(r'send(Email|Mail)', auth_content)
+                and 'password' in auth_content.lower()
+                and 'resetPasswordForEmail' not in auth_content
+            )
+            if sends_password_in_email:
+                self.add_issue(
+                    'high',
+                    'NIS2 Art.21(2)(g): Possible plaintext password transmitted via email',
+                    'The auth hook appears to send a password via email rather than a secure reset link. '
+                    'Transmitting plaintext passwords is a critical phishing/interception risk.',
+                    file_path='src/hooks/useAuth.tsx',
+                    fix='Use supabase.auth.resetPasswordForEmail() which sends a secure one-time link. '
+                        'Never include the actual password in any email.'
+                )
 
     def _check_secure_coding_guidelines_exist(self):
         has_guidelines = any(self.file_exists(p) for p in (

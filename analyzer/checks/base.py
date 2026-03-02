@@ -9,10 +9,11 @@ class BaseChecker:
         self.verbose = verbose
         self.issues = []
 
-    def add_issue(self, severity, title, description, file_path=None, fix=None):
+    def add_issue(self, severity, title, description, file_path=None, fix=None, manual_steps=None):
         issue = {"severity": severity, "title": title, "description": description}
         if file_path: issue["file_path"] = file_path
         if fix: issue["fix"] = fix
+        if manual_steps: issue["manual_steps"] = manual_steps
         self.issues.append(issue)
         if self.verbose: print(f"  [{severity.upper()}] {title}")
 
