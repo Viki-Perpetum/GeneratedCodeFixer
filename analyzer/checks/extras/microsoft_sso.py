@@ -19,6 +19,7 @@ class MicrosoftSsoChecker(BaseChecker):
         self._check_env_placeholder_values()
         self._check_msal_config()
         self._check_msal_provider_wrapping()
+        self._check_handle_redirect_promise()
         self._check_sso_login_components()
         self._check_login_button_used()
         self._check_redirect_uri()
@@ -75,11 +76,15 @@ class MicrosoftSsoChecker(BaseChecker):
     # 2. Azure AD environment variables
     # ------------------------------------------------------------------
     def _check_azure_env_vars(self):
-        env_content = ''
-        for env_file in ['.env.example', '.env.local', '.env']:
+        # Read only runtime env files (.env and .env.local) — NOT .env.example
+        runtime_content = ''
+        for env_file in ['.env.local', '.env']:
             content = self.read_file(env_file)
             if content:
-                env_content += content + '\n'
+                runtime_content += content + '\n'
+
+        # Also read .env.example to detect "documented but not configured"
+        example_content = self.read_file('.env.example') or ''
 
         client_id_patterns = [
             'VITE_AZURE_CLIENT_ID',
@@ -94,44 +99,79 @@ class MicrosoftSsoChecker(BaseChecker):
             'AZURE_TENANT_ID',
         ]
 
-        has_client_id = any(p in env_content for p in client_id_patterns)
-        has_tenant_id = any(p in env_content for p in tenant_patterns)
+        has_client_id = any(p in runtime_content for p in client_id_patterns)
+        has_tenant_id = any(p in runtime_content for p in tenant_patterns)
+        example_has_client = any(p in example_content for p in client_id_patterns)
+        example_has_tenant = any(p in example_content for p in tenant_patterns)
 
         if not has_client_id:
-            self.add_issue(
-                'critical',
-                'Microsoft SSO: Azure Client ID not configured',
-                'No VITE_AZURE_CLIENT_ID (or equivalent) found in environment files. '
-                'This is required for MSAL to authenticate with Azure AD.',
-                fix='Add VITE_AZURE_CLIENT_ID=<your-app-registration-client-id> to .env '
-                    'and document it in .env.example.',
-                manual_steps=(
-                    '1. Go to https://portal.azure.com → Azure Active Directory → App registrations\n'
-                    '2. Click "New registration"\n'
-                    '3. Name: your app name, Supported account types: choose single/multi-tenant\n'
-                    '4. Redirect URI: select "Single-page application (SPA)", enter http://localhost:5173\n'
-                    '5. Click "Register"\n'
-                    '6. Copy the "Application (client) ID" from the Overview page\n'
-                    '7. Paste it as VITE_AZURE_CLIENT_ID in your .env file'
+            if example_has_client:
+                # Documented in .env.example but missing from .env
+                self.add_issue(
+                    'critical',
+                    'Microsoft SSO: Azure Client ID missing from .env',
+                    'VITE_AZURE_CLIENT_ID is documented in .env.example but not set in .env. '
+                    'The app will use "undefined" at runtime, causing SSO to fail.',
+                    file_path='.env',
+                    fix='Copy the Azure vars from .env.example to .env and fill in real values.',
+                    manual_steps=(
+                        '1. Go to https://portal.azure.com → Azure Active Directory → App registrations\n'
+                        '2. Select your app (or click "New registration" to create one)\n'
+                        '3. Copy the "Application (client) ID" from the Overview page\n'
+                        '4. Paste it as VITE_AZURE_CLIENT_ID in your .env file'
+                    )
                 )
-            )
+            else:
+                self.add_issue(
+                    'critical',
+                    'Microsoft SSO: Azure Client ID not configured',
+                    'No VITE_AZURE_CLIENT_ID (or equivalent) found in environment files. '
+                    'This is required for MSAL to authenticate with Azure AD.',
+                    fix='Add VITE_AZURE_CLIENT_ID=<your-app-registration-client-id> to .env '
+                        'and document it in .env.example.',
+                    manual_steps=(
+                        '1. Go to https://portal.azure.com → Azure Active Directory → App registrations\n'
+                        '2. Click "New registration"\n'
+                        '3. Name: your app name, Supported account types: choose single/multi-tenant\n'
+                        '4. Redirect URI: select "Single-page application (SPA)", enter http://localhost:5173\n'
+                        '5. Click "Register"\n'
+                        '6. Copy the "Application (client) ID" from the Overview page\n'
+                        '7. Paste it as VITE_AZURE_CLIENT_ID in your .env file'
+                    )
+                )
 
         if not has_tenant_id:
-            self.add_issue(
-                'high',
-                'Microsoft SSO: Azure Tenant ID not configured',
-                'No VITE_AZURE_TENANT_ID (or equivalent) found in environment files. '
-                'Without a tenant ID the app defaults to the "common" endpoint which '
-                'allows any Microsoft account to sign in.',
-                fix='Add VITE_AZURE_TENANT_ID=<your-tenant-id> to .env for single-tenant apps, '
-                    'or explicitly set "common" / "organizations" if multi-tenant is intended.',
-                manual_steps=(
-                    '1. Go to https://portal.azure.com → Azure Active Directory → Overview\n'
-                    '2. Copy the "Tenant ID"\n'
-                    '3. Paste it as VITE_AZURE_TENANT_ID in your .env file\n'
-                    '   (or use "common" for multi-tenant, "organizations" for any org account)'
+            if example_has_tenant:
+                self.add_issue(
+                    'critical',
+                    'Microsoft SSO: Azure Tenant ID missing from .env',
+                    'VITE_AZURE_TENANT_ID is documented in .env.example but not set in .env. '
+                    'The app will use "undefined" as the tenant, causing AADSTS900023 errors.',
+                    file_path='.env',
+                    fix='Copy the Azure vars from .env.example to .env and fill in real values.',
+                    manual_steps=(
+                        '1. Go to https://portal.azure.com → Azure Active Directory → Overview\n'
+                        '2. Copy the "Tenant ID"\n'
+                        '3. Paste it as VITE_AZURE_TENANT_ID in your .env file\n'
+                        '   (or use "common" for multi-tenant, "organizations" for any org account)'
+                    )
                 )
-            )
+            else:
+                self.add_issue(
+                    'high',
+                    'Microsoft SSO: Azure Tenant ID not configured',
+                    'No VITE_AZURE_TENANT_ID (or equivalent) found in environment files. '
+                    'Without a tenant ID the app defaults to the "common" endpoint which '
+                    'allows any Microsoft account to sign in.',
+                    fix='Add VITE_AZURE_TENANT_ID=<your-tenant-id> to .env for single-tenant apps, '
+                        'or explicitly set "common" / "organizations" if multi-tenant is intended.',
+                    manual_steps=(
+                        '1. Go to https://portal.azure.com → Azure Active Directory → Overview\n'
+                        '2. Copy the "Tenant ID"\n'
+                        '3. Paste it as VITE_AZURE_TENANT_ID in your .env file\n'
+                        '   (or use "common" for multi-tenant, "organizations" for any org account)'
+                    )
+                )
 
     # ------------------------------------------------------------------
     # 2b. Check for placeholder values in .env
@@ -188,16 +228,7 @@ class MicrosoftSsoChecker(BaseChecker):
                 'No PublicClientApplication, msalConfig, or MsalProvider found in source files. '
                 'MSAL must be initialized with an auth configuration.',
                 fix='Create an authConfig.ts with msalConfig and wrap your app in <MsalProvider>. '
-                    'See: https://learn.microsoft.com/en-us/entra/identity-platform/tutorial-single-page-app-react-register-app',
-                manual_steps=(
-                    '1. After the fixer creates src/authConfig.ts, wrap your app in <MsalProvider>:\n'
-                    '   In main.tsx, add:\n'
-                    '     import { PublicClientApplication } from "@azure/msal-browser";\n'
-                    '     import { MsalProvider } from "@azure/msal-react";\n'
-                    '     import { msalConfig } from "./authConfig";\n'
-                    '     const msalInstance = new PublicClientApplication(msalConfig);\n'
-                    '   Then wrap <App /> with <MsalProvider instance={msalInstance}>'
-                )
+                    'See: https://learn.microsoft.com/en-us/entra/identity-platform/tutorial-single-page-app-react-register-app'
             )
 
     # ------------------------------------------------------------------
@@ -225,22 +256,44 @@ class MicrosoftSsoChecker(BaseChecker):
             'MSAL configuration exists but the app is not wrapped in <MsalProvider>. '
             'Without this, useMsal() and other MSAL React hooks will throw errors.',
             file_path='src/main.tsx',
-            fix='Wrap <App /> in <MsalProvider instance={msalInstance}> in main.tsx.',
-            manual_steps=(
-                'In src/main.tsx, add the following:\n'
-                '\n'
-                '  import { PublicClientApplication } from "@azure/msal-browser";\n'
-                '  import { MsalProvider } from "@azure/msal-react";\n'
-                '  import { msalConfig } from "./authConfig";\n'
-                '\n'
-                '  const msalInstance = new PublicClientApplication(msalConfig);\n'
-                '\n'
-                'Then change the render to:\n'
-                '  <MsalProvider instance={msalInstance}>\n'
-                '    <App />\n'
-                '  </MsalProvider>'
-            )
+            fix='Add MSAL imports, create msalInstance, and wrap <App /> in <MsalProvider> in main.tsx.'
         )
+
+    # ------------------------------------------------------------------
+    # 3c. handleRedirectPromise called before render
+    # ------------------------------------------------------------------
+    def _check_handle_redirect_promise(self):
+        """Check that initialize() and handleRedirectPromise() are called on the MSAL instance.
+        Without these, loginPopup/loginRedirect will throw 'interaction_in_progress'."""
+        for entry_file in ['src/main.tsx', 'src/index.tsx']:
+            content = self.read_file(entry_file)
+            if content and 'PublicClientApplication' in content:
+                has_init = '.initialize()' in content
+                has_redirect = 'handleRedirectPromise' in content
+                if has_init and has_redirect:
+                    return  # All good
+                if not has_redirect:
+                    self.add_issue(
+                        'high',
+                        'Microsoft SSO: handleRedirectPromise not called',
+                        'PublicClientApplication is created but handleRedirectPromise() is never called. '
+                        'This causes "interaction_in_progress" errors when using loginPopup or loginRedirect. '
+                        'The app must call initialize() then handleRedirectPromise() before rendering.',
+                        file_path=entry_file,
+                        fix='Wrap createRoot().render() inside '
+                            'msalInstance.initialize().then(() => msalInstance.handleRedirectPromise().then(() => render)).'
+                    )
+                elif not has_init:
+                    self.add_issue(
+                        'medium',
+                        'Microsoft SSO: MSAL instance not initialized',
+                        'PublicClientApplication.initialize() is not called before handleRedirectPromise(). '
+                        'MSAL v3 requires initialize() to be called first.',
+                        file_path=entry_file,
+                        fix='Call msalInstance.initialize() before handleRedirectPromise() '
+                            'and render the app only after both resolve.'
+                    )
+                return
 
     # ------------------------------------------------------------------
     # 4. SSO login components (useMsal, loginPopup/loginRedirect)
@@ -263,14 +316,7 @@ class MicrosoftSsoChecker(BaseChecker):
                 'Microsoft SSO: No useMsal hook found',
                 'No component uses the useMsal or useIsAuthenticated hooks. '
                 'These are needed to trigger login and access the auth state.',
-                fix='Import { useMsal } from "@azure/msal-react" in your login component.',
-                manual_steps=(
-                    'After the fixer generates MicrosoftLoginButton.tsx:\n'
-                    '1. Import it in your login page or navbar:\n'
-                    '   import { MicrosoftLoginButton } from "./components/auth/MicrosoftLoginButton";\n'
-                    '2. Add <MicrosoftLoginButton /> to your JSX\n'
-                    '3. Make sure <MsalProvider> wraps the app in main.tsx (see MsalProvider check)'
-                )
+                fix='Create a login component using useMsal from "@azure/msal-react".'
             )
 
         if not has_login_method:
@@ -310,14 +356,26 @@ class MicrosoftSsoChecker(BaseChecker):
                 'Microsoft SSO: Login button component not used in any page',
                 'A Microsoft login component exists but is not imported in any page. '
                 'Users have no way to trigger Microsoft SSO.',
-                fix='Import and render MicrosoftLoginButton in your login page or header.',
-                manual_steps=(
-                    '1. Open your login page (e.g. src/pages/Auth.tsx or src/pages/Login.tsx)\n'
-                    '2. Add: import { MicrosoftLoginButton } from "../components/auth/MicrosoftLoginButton";\n'
-                    '3. Add <MicrosoftLoginButton /> next to your existing login form\n'
-                    '4. Or add it to your header/navbar for a persistent sign-in option'
-                )
+                file_path=self._find_login_page(),
+                fix='Import and render <MicrosoftLoginButton /> in the login page.'
             )
+
+    def _find_login_page(self) -> str:
+        """Return the relative path to the most likely login/auth page."""
+        candidates = [
+            'src/pages/Auth.tsx', 'src/pages/Login.tsx', 'src/pages/SignIn.tsx',
+            'src/pages/auth/Login.tsx', 'src/pages/auth/SignIn.tsx',
+            'src/components/Auth.tsx', 'src/components/Login.tsx',
+        ]
+        for c in candidates:
+            if self.read_file(c):
+                return c
+        # Fallback: search for any page with signIn/login
+        for f in self.find_files('src/pages/**/*.tsx'):
+            content = self.read_file(f)
+            if content and ('signIn' in content or 'login' in content.lower()):
+                return str(f.relative_to(self.project_path))
+        return 'src/pages/Auth.tsx'
 
     # ------------------------------------------------------------------
     # 5. OAuth redirect URI configuration
@@ -342,11 +400,11 @@ class MicrosoftSsoChecker(BaseChecker):
                 fix='Set redirectUri in your msalConfig auth section, e.g. '
                     '"redirectUri: import.meta.env.VITE_REDIRECT_URI || window.location.origin"',
                 manual_steps=(
-                    '1. In your Azure Portal App Registration → Authentication\n'
+                    '1. Go to https://portal.azure.com → App registrations → your app → Authentication\n'
                     '2. Add ALL redirect URIs your app uses:\n'
                     '   • Development: http://localhost:5173\n'
                     '   • Production: https://your-app.azurestaticapps.net\n'
-                    '3. Make sure the redirectUri in authConfig.ts matches exactly'
+                    '3. The URIs in Azure Portal must match authConfig.ts exactly'
                 )
             )
 

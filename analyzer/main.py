@@ -37,14 +37,14 @@ SCOPE_CHOICES = ['general', 'nis2', 'extras', 'all']
 def show_scope_menu() -> str:
     """Display an interactive scope selection menu and return the chosen scope."""
     click.echo()
-    click.secho("╔══════════════════════════════════════════════╗", fg='cyan')
-    click.secho("║         Lovable Analyzer — Scope             ║", fg='cyan')
-    click.secho("╠══════════════════════════════════════════════╣", fg='cyan')
-    click.secho("║  a) General   (security, testing, perf, …)  ║", fg='white')
-    click.secho("║  b) NIS2      (Article 21 compliance)       ║", fg='white')
-    click.secho("║  c) Extras    (Microsoft SSO)               ║", fg='white')
-    click.secho("║  d) All                                     ║", fg='white')
-    click.secho("╚══════════════════════════════════════════════╝", fg='cyan')
+    click.secho("╔══════════════════════════════════════════════╗", fg='white')
+    click.secho("║         Lovable Analyzer — Scope             ║", fg='white')
+    click.secho("╠══════════════════════════════════════════════╣", fg='white')
+    click.secho("║  a) General   (security, testing, perf, …)   ║", fg='white')
+    click.secho("║  b) NIS2      (Article 21 compliance)        ║", fg='white')
+    click.secho("║  c) Extras    (Microsoft SSO)                ║", fg='white')
+    click.secho("║  d) All                                      ║", fg='white')
+    click.secho("╚══════════════════════════════════════════════╝", fg='white')
     click.echo()
 
     mapping = {'a': 'general', 'b': 'nis2', 'c': 'extras', 'd': 'all'}

@@ -12,6 +12,7 @@ Usage:
 """
 import click
 import json
+import os
 import shutil
 import subprocess
 from collections import defaultdict
@@ -28,6 +29,8 @@ from fixes.ai_fixer import (
 )
 
 SEVERITY_ORDER = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3}
+
+BUILD_TIMEOUT = 120  # seconds
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -81,11 +84,166 @@ def _confirm(prompt: str, auto: bool) -> bool:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Fix application
+# Build validation helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
-def _apply_fix(project_path: Path, file_key: str, issues: list[dict], auto: bool, fix_log: list):
-    """Decide deterministic vs AI and apply the fix."""
+def _get_pkg_deps_snapshot(project_path: Path) -> str:
+    """Return a JSON string of current package.json dependencies for comparison."""
+    pkg_json = project_path / 'package.json'
+    if not pkg_json.exists():
+        return ''
+    try:
+        pkg = json.loads(pkg_json.read_text())
+        return json.dumps(
+            {**pkg.get('dependencies', {}), **pkg.get('devDependencies', {})},
+            sort_keys=True,
+        )
+    except Exception:
+        return ''
+
+
+def _npm_install(project_path: Path) -> tuple[bool, str]:
+    """Run npm install. Returns (success, error_output)."""
+    click.echo('  📦 Dependencies changed — running npm install... ', nl=False)
+    try:
+        result = subprocess.run(
+            ['npm', 'install'], cwd=project_path,
+            capture_output=True, text=True, timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        click.secho('timeout!', fg='red')
+        return False, 'npm install timed out after 120s'
+
+    if result.returncode == 0:
+        click.secho('ok', fg='green')
+        return True, ''
+    else:
+        click.secho('failed', fg='red')
+        return False, (result.stdout + result.stderr).strip()
+
+
+def _validate_build(project_path: Path) -> tuple[bool, str]:
+    """Run npm run build. Returns (success, error_output)."""
+    click.echo('  🏗  Verifying build... ', nl=False)
+    try:
+        result = subprocess.run(
+            ['npm', 'run', 'build'], cwd=project_path,
+            capture_output=True, text=True, timeout=BUILD_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        click.secho('timeout!', fg='red')
+        return False, f'npm run build timed out after {BUILD_TIMEOUT}s'
+
+    if result.returncode == 0:
+        click.secho('ok', fg='green')
+        return True, ''
+    else:
+        click.secho('FAILED', fg='red')
+        return False, (result.stdout + result.stderr).strip()
+
+
+def _snapshot_files(project_path: Path, rel_paths: list[str]) -> dict[str, bytes | None]:
+    """Read files and return their contents (or None if they don't exist)."""
+    snapshot = {}
+    for rel in rel_paths:
+        p = project_path / rel
+        if p.exists():
+            snapshot[rel] = p.read_bytes()
+        else:
+            snapshot[rel] = None
+    return snapshot
+
+
+def _revert_snapshot(project_path: Path, snapshot: dict[str, bytes | None],
+                     created_files: list[str] | None = None):
+    """Restore files from snapshot. Delete any created_files."""
+    for rel, content in snapshot.items():
+        p = project_path / rel
+        if content is not None:
+            p.write_bytes(content)
+        elif p.exists():
+            p.unlink()  # File didn't exist before → delete it
+
+    for rel in (created_files or []):
+        p = project_path / rel
+        if p.exists():
+            p.unlink()
+
+
+def _check_initial_build(project_path: Path) -> bool:
+    """Run a build before any fixes to confirm the project compiles.
+    Returns True if the project builds (or has no build script)."""
+    pkg_path = project_path / 'package.json'
+    if not pkg_path.exists():
+        return True
+    try:
+        pkg = json.loads(pkg_path.read_text())
+        if 'build' not in pkg.get('scripts', {}):
+            return True
+    except Exception:
+        return True
+
+    click.echo('\n🏗  Checking initial build before fixes...')
+    ok, err = _validate_build(project_path)
+    if not ok:
+        click.secho('  ⚠  Project does not build before fixes!', fg='yellow')
+        click.secho('  Per-fix build validation will be skipped.', fg='yellow')
+        for line in err.splitlines()[:10]:
+            click.echo(f'     {line}')
+    return ok
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Fix application with per-fix build validation
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _apply_fix(project_path: Path, file_key: str, issues: list[dict], auto: bool,
+               fix_log: list, reverted_log: list, verify: bool, deps_snapshot: list):
+    """Decide deterministic vs AI and apply the fix.
+
+    deps_snapshot is a mutable list[str] holding the latest package.json deps JSON.
+    This allows the caller to track dependency changes across fix groups.
+    """
+
+    def _post_fix_validate(label: str, snapshot: dict, created_files: list[str] | None = None) -> bool:
+        """Run npm install (if deps changed) + build. Revert on failure. Returns True if OK."""
+        if not verify:
+            return True
+
+        # Check if deps changed
+        new_deps = _get_pkg_deps_snapshot(project_path)
+        if new_deps != deps_snapshot[0]:
+            ok, err = _npm_install(project_path)
+            if not ok:
+                click.secho(f'  ↩  Reverting: {label} (npm install failed)', fg='red')
+                for line in err.splitlines()[:5]:
+                    click.echo(f'     {line}')
+                _revert_snapshot(project_path, snapshot, created_files)
+                # Re-run npm install to restore previous state
+                subprocess.run(['npm', 'install'], cwd=project_path,
+                               capture_output=True, text=True, timeout=120)
+                return False
+            deps_snapshot[0] = new_deps
+
+        # Build check
+        ok, err = _validate_build(project_path)
+        if not ok:
+            click.secho(f'  ↩  Reverting: {label} (build failed)', fg='red')
+            for line in err.splitlines()[:5]:
+                click.echo(f'     {line}')
+            _revert_snapshot(project_path, snapshot, created_files)
+            # If we installed new deps, revert package.json and re-install
+            reverted_deps = _get_pkg_deps_snapshot(project_path)
+            if reverted_deps != deps_snapshot[0]:
+                subprocess.run(['npm', 'install'], cwd=project_path,
+                               capture_output=True, text=True, timeout=120)
+                deps_snapshot[0] = reverted_deps
+            return False
+
+        return True
+
+    # Files commonly touched by deterministic fixes (for snapshotting)
+    common_targets = ['package.json', '.gitignore', '.env.example']
 
     # ── 1. Issues that need a brand-new file ─────────────────────────────────
     for issue in issues:
@@ -109,10 +267,17 @@ def _apply_fix(project_path: Path, file_key: str, issues: list[dict], auto: bool
             if dest.exists():
                 click.secho(f'✓  {new_path} already exists, skipped.', fg='yellow')
                 continue
+
+            # Snapshot + create + validate
+            snap = _snapshot_files(project_path, common_targets)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(content, encoding='utf-8')
             click.secho(f'✓  Created {new_path}', fg='green')
-            fix_log.append({'issue': issue['title'], 'action': f'created {new_path}', 'strategy': 'ai'})
+
+            if _post_fix_validate(issue['title'], snap, created_files=[new_path]):
+                fix_log.append({'issue': issue['title'], 'action': f'created {new_path}', 'strategy': 'ai'})
+            else:
+                reverted_log.append({'issue': issue['title'], 'reason': 'build failed'})
 
     # Keep only issues that are NOT new-file issues for file-level fixing
     file_issues = [i for i in issues if not needs_new_file(i['title'])]
@@ -128,9 +293,15 @@ def _apply_fix(project_path: Path, file_key: str, issues: list[dict], auto: bool
                 if not _confirm('  Apply?', auto):
                     click.echo('  Skipped.')
                     continue
+
+                snap = _snapshot_files(project_path, common_targets)
                 result = apply_deterministic_fix(project_path, issue['title'])
                 click.secho(f'  ✓  {result}', fg='green')
-                fix_log.append({'issue': issue['title'], 'action': result, 'strategy': 'deterministic'})
+
+                if _post_fix_validate(issue['title'], snap):
+                    fix_log.append({'issue': issue['title'], 'action': result, 'strategy': 'deterministic'})
+                else:
+                    reverted_log.append({'issue': issue['title'], 'reason': 'build failed'})
             else:
                 click.secho(f"\n  ⏭  [{issue['severity'].upper()}] {issue['title']} — no automated fix available", fg='white')
         return
@@ -147,9 +318,15 @@ def _apply_fix(project_path: Path, file_key: str, issues: list[dict], auto: bool
         if not _confirm('  Apply?', auto):
             click.echo('  Skipped.')
             continue
+
+        snap = _snapshot_files(project_path, list(set(common_targets + [file_key])))
         result = apply_deterministic_fix(project_path, issue['title'])
         click.secho(f'  ✓  {result}', fg='green')
-        fix_log.append({'issue': issue['title'], 'file': file_key, 'action': result, 'strategy': 'deterministic'})
+
+        if _post_fix_validate(issue['title'], snap):
+            fix_log.append({'issue': issue['title'], 'file': file_key, 'action': result, 'strategy': 'deterministic'})
+        else:
+            reverted_log.append({'issue': issue['title'], 'reason': 'build failed'})
 
     if ai_issues:
         click.secho(f"\n  Claude AI fix for: {file_key}", fg='cyan')
@@ -160,10 +337,8 @@ def _apply_fix(project_path: Path, file_key: str, issues: list[dict], auto: bool
             click.echo('  Skipped.')
             return
 
-        # Backup before writing
         full_path = project_path / file_key
-        if full_path.exists():
-            _backup_file(full_path)
+        snap = _snapshot_files(project_path, list(set(common_targets + [file_key])))
 
         click.echo('  Calling Claude... ', nl=False)
         try:
@@ -175,8 +350,11 @@ def _apply_fix(project_path: Path, file_key: str, issues: list[dict], auto: bool
         full_path.write_text(fixed_content, encoding='utf-8')
         click.secho('✓', fg='green')
 
-        for issue in ai_issues:
-            fix_log.append({'issue': issue['title'], 'file': file_key, 'action': 'ai fix applied', 'strategy': 'ai'})
+        if _post_fix_validate(f'{file_key} ({len(ai_issues)} issues)', snap):
+            for issue in ai_issues:
+                fix_log.append({'issue': issue['title'], 'file': file_key, 'action': 'ai fix applied', 'strategy': 'ai'})
+        else:
+            reverted_log.append({'issue': f'{file_key} ({len(ai_issues)} AI issues)', 'reason': 'build failed'})
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -194,9 +372,9 @@ def _apply_fix(project_path: Path, file_key: str, issues: list[dict], auto: bool
 @click.option('--severity', '-s', type=click.Choice(['critical', 'high', 'medium', 'low']),
               help='Only fix issues of this severity')
 @click.option('--category', '-c', help='Only fix this exact category key')
-@click.option('--reanalyze', is_flag=True, default=True, help='Re-run analyzer after fixing (default: on)')
+@click.option('--reanalyze/--no-reanalyze', default=True, help='Re-run analyzer after fixing (default: on)')
 @click.option('--verify', is_flag=True, default=False,
-              help='After fixes: auto-run npm install (if deps changed) then npm run build to verify the project still works')
+              help='Run npm run build after EVERY fix; revert the fix if the build breaks')
 def fix(project_path, report, nis2_report, extras_report, scope, auto, severity, category, reanalyze, verify):
     """Apply automated fixes to a Lovable project based on its analysis reports.
 
@@ -262,6 +440,8 @@ def fix(project_path, report, nis2_report, extras_report, scope, auto, severity,
         click.echo(f'   Filter: category={category}')
     if auto:
         click.secho('   Mode: AUTO (applying all fixes)', fg='yellow')
+    if verify:
+        click.secho('   Verify: ON (build check after every fix, revert on failure)', fg='cyan')
     click.echo()
 
     # Collect and group issues
@@ -292,27 +472,25 @@ def fix(project_path, report, nis2_report, extras_report, scope, auto, severity,
         click.echo('Aborted.')
         return
 
-    # Snapshot package.json deps so we can detect if new packages were added
-    pkg_json = project_path / 'package.json'
-    _before_pkg_deps = ''
-    if pkg_json.exists():
-        try:
-            _pkg = json.loads(pkg_json.read_text())
-            _before_pkg_deps = json.dumps(
-                {**_pkg.get('dependencies', {}), **_pkg.get('devDependencies', {})},
-                sort_keys=True,
-            )
-        except Exception:
-            pass
+    # ── Initial build check (only with --verify) ─────────────────────────────
+    builds_ok = True
+    if verify:
+        builds_ok = _check_initial_build(project_path)
+        if not builds_ok:
+            verify = False  # Disable per-fix validation since project already broken
+
+    # Track deps snapshot in a mutable container so _apply_fix can update it
+    deps_snapshot = [_get_pkg_deps_snapshot(project_path)]
 
     # Apply fixes grouped by file (so Claude sees all issues for a file at once)
     groups = _group_by_file(issues)
     fix_log: list[dict] = []
+    reverted_log: list[dict] = []
 
     for file_key, file_issues in groups.items():
         display = file_key if file_key != '__project__' else '(project-level)'
         click.secho(f'\n── {display} ──', bold=True)
-        _apply_fix(project_path, file_key, file_issues, auto, fix_log)
+        _apply_fix(project_path, file_key, file_issues, auto, fix_log, reverted_log, verify, deps_snapshot)
 
     # Collect all manual_steps from issues that were processed
     manual_steps_list: list[tuple[str, str]] = []
@@ -325,12 +503,20 @@ def fix(project_path, report, nis2_report, extras_report, scope, auto, severity,
     click.echo('\n' + '=' * 60)
     click.secho('🔧 FIX SUMMARY', fg='cyan', bold=True)
     click.echo('=' * 60)
-    click.echo(f'  Fixed:   {len(fix_log)} issue(s)')
-    click.echo(f'  Skipped: {len(issues) - len(fix_log)} issue(s)')
+    n_fixed = len(fix_log)
+    n_reverted = len(reverted_log)
+    n_skipped = len(issues) - n_fixed - n_reverted
+    click.echo(f'  Fixed:    {n_fixed} issue(s)')
+    if n_reverted:
+        click.secho(f'  Reverted: {n_reverted} fix(es) (build failed)', fg='red')
+    click.echo(f'  Skipped:  {n_skipped} issue(s)')
 
     for entry in fix_log:
         strategy_label = '🔧 deterministic' if entry['strategy'] == 'deterministic' else '🤖 ai'
         click.echo(f'  ✓ {entry["issue"]} ({strategy_label})')
+
+    for entry in reverted_log:
+        click.secho(f'  ↩ {entry["issue"]} — {entry["reason"]}', fg='red')
 
     # Save fix log
     fix_report = {
@@ -338,6 +524,7 @@ def fix(project_path, report, nis2_report, extras_report, scope, auto, severity,
         'fixed_at': datetime.now().isoformat(),
         'before_score': before_score,
         'fixes_applied': fix_log,
+        'fixes_reverted': reverted_log,
     }
     fix_report_path = Path('output/fix_report.json')
     fix_report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -358,59 +545,14 @@ def fix(project_path, report, nis2_report, extras_report, scope, auto, severity,
         click.echo()
         click.secho('=' * 60, fg='yellow')
 
-    # ── Detect new npm packages ───────────────────────────────────────────────
-    _pkg_deps_changed = False
-    if pkg_json.exists() and _before_pkg_deps:
-        try:
-            _pkg_after = json.loads(pkg_json.read_text())
-            _after_pkg_deps = json.dumps(
-                {**_pkg_after.get('dependencies', {}), **_pkg_after.get('devDependencies', {})},
-                sort_keys=True,
-            )
-            _pkg_deps_changed = _after_pkg_deps != _before_pkg_deps
-        except Exception:
-            pass
-
-    if _pkg_deps_changed:
-        click.echo()
-        if verify:
-            click.secho('📦 New packages detected — running npm install...', fg='cyan')
-            npm_result = subprocess.run(
-                ['npm', 'install'], cwd=project_path, capture_output=True, text=True
-            )
-            if npm_result.returncode == 0:
-                click.secho('  ✓ npm install succeeded', fg='green')
-            else:
-                click.secho('  ❌ npm install failed:', fg='red')
-                for line in (npm_result.stdout + npm_result.stderr).splitlines()[:15]:
-                    click.echo(f'     {line}')
-        else:
-            click.secho(
-                '⚠  New packages were added to package.json.\n'
-                '   Run "npm install" in your project before starting the dev server.\n'
-                '   Or re-run this tool with --verify to install automatically.',
-                fg='yellow',
-            )
-
-    # ── Build verification (--verify) ─────────────────────────────────────────
-    if verify and fix_log:
-        click.echo('\n🏗  Running npm run build to verify the project still compiles...')
-        build_result = subprocess.run(
-            ['npm', 'run', 'build'], cwd=project_path, capture_output=True, text=True
+    # ── npm install reminder (without --verify) ──────────────────────────────
+    if not verify and deps_snapshot[0] != _get_pkg_deps_snapshot(project_path):
+        click.secho(
+            '\n⚠  New packages were added to package.json.\n'
+            '   Run "npm install" in your project before starting the dev server.\n'
+            '   Or re-run this tool with --verify to install + validate automatically.',
+            fg='yellow',
         )
-        if build_result.returncode == 0:
-            click.secho('  ✓ Build succeeded — project is functional!', fg='green')
-        else:
-            click.secho('  ❌ Build failed! Output:', fg='red')
-            output = (build_result.stdout + build_result.stderr).strip()
-            for line in output.splitlines()[:30]:
-                click.echo(f'     {line}')
-            click.secho(
-                '\n  Tip: .bak files were created for every AI-modified file.\n'
-                '  Restore them with:\n'
-                '    find . -name "*.bak" | while read f; do mv "$f" "${f%.bak}"; done',
-                fg='yellow',
-            )
 
     # ── Re-analyze ────────────────────────────────────────────────────────────
     if reanalyze and fix_log:

@@ -329,6 +329,14 @@ ISSUE_INSTRUCTIONS: dict[str, str] = {
         'config cache section. sessionStorage is more secure as tokens are cleared '
         'when the browser is closed.'
     ),
+    'Microsoft SSO: Login button component not used in any page': (
+        'Import the MicrosoftLoginButton component and render it on this page. '
+        'Add: import { MicrosoftLoginButton } from "../components/auth/MicrosoftLoginButton"; '
+        '(adjust the relative path based on this file\'s location). '
+        'Then add <MicrosoftLoginButton /> next to or below the existing login form/buttons. '
+        'If there is a "Sign in with..." section or social login area, place it there. '
+        'Otherwise add it after the primary login button with a small divider or "or" text.'
+    ),
 
     'NIS2 Audit: Failed login attempts not logged': (
         'In the catch block of supabase.auth.signInWithPassword, before (or after) any '
@@ -704,7 +712,13 @@ def fix_file_with_claude(
     Returns the fixed file content as a string.
     Raises AIFixError on API failure.
     """
-    client = anthropic.Anthropic(api_key=os.environ.get('ANTHROPIC_API_KEY'))
+    api_key = os.environ.get('ANTHROPIC_API_KEY')
+    if not api_key:
+        raise AIFixError(
+            'ANTHROPIC_API_KEY not set. Export it before running AI fixes:\n'
+            '  export ANTHROPIC_API_KEY=sk-ant-...'
+        )
+    client = anthropic.Anthropic(api_key=api_key)
 
     full_path = project_path / file_path
     content = full_path.read_text(encoding='utf-8') if full_path.exists() else ''
@@ -723,7 +737,13 @@ def create_new_file_with_claude(
     Returns (relative_file_path, file_content).
     Raises AIFixError on API failure.
     """
-    client = anthropic.Anthropic(api_key=os.environ.get('ANTHROPIC_API_KEY'))
+    api_key = os.environ.get('ANTHROPIC_API_KEY')
+    if not api_key:
+        raise AIFixError(
+            'ANTHROPIC_API_KEY not set. Export it before running AI fixes:\n'
+            '  export ANTHROPIC_API_KEY=sk-ant-...'
+        )
+    client = anthropic.Anthropic(api_key=api_key)
 
     file_path, prompt = _build_new_file_prompt(issue, project_path)
     if not file_path:

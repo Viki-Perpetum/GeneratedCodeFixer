@@ -852,30 +852,186 @@ def fix_msal_packages(project_path: Path) -> str:
 
 
 def fix_azure_env_vars(project_path: Path) -> str:
-    """Add Azure AD env var placeholders to .env.example."""
-    example_path = project_path / '.env.example'
-    azure_vars = (
+    """Add Azure AD env var placeholders to .env.example and .env."""
+    azure_block = (
         '\n# Microsoft SSO (Azure AD / Entra ID)\n'
         'VITE_AZURE_CLIENT_ID=your_azure_app_registration_client_id_here\n'
         'VITE_AZURE_TENANT_ID=your_azure_tenant_id_here\n'
         'VITE_AZURE_REDIRECT_URI=http://localhost:5173\n'
     )
+    actions = []
 
+    # .env.example — add if missing
+    example_path = project_path / '.env.example'
     if example_path.exists():
         content = example_path.read_text(encoding='utf-8')
-        if 'AZURE_CLIENT_ID' in content:
-            return 'Azure env vars already present in .env.example'
-        example_path.write_text(content.rstrip() + azure_vars, encoding='utf-8')
-        return 'Added Azure AD env vars to .env.example'
+        if 'AZURE_CLIENT_ID' not in content:
+            example_path.write_text(content.rstrip() + azure_block, encoding='utf-8')
+            actions.append('added to .env.example')
+    else:
+        example_path.write_text(
+            '# Environment Variables\n'
+            '# Copy this file to .env and fill in the values\n'
+            + azure_block,
+            encoding='utf-8',
+        )
+        actions.append('created .env.example')
 
-    # Create .env.example if it doesn't exist
-    example_path.write_text(
-        '# Environment Variables\n'
-        '# Copy this file to .env and fill in the values\n'
-        + azure_vars,
-        encoding='utf-8',
+    # .env — add placeholder lines if missing
+    env_path = project_path / '.env'
+    if env_path.exists():
+        content = env_path.read_text(encoding='utf-8')
+        if 'AZURE_CLIENT_ID' not in content:
+            env_path.write_text(content.rstrip() + azure_block, encoding='utf-8')
+            actions.append('added placeholders to .env')
+    else:
+        env_path.write_text(azure_block.lstrip(), encoding='utf-8')
+        actions.append('created .env with placeholders')
+
+    return 'Azure AD env vars: ' + ', '.join(actions) if actions else 'Azure env vars already present'
+
+
+def fix_msal_provider_wrapping(project_path: Path) -> str:
+    """Wrap the React app in <MsalProvider> in the entry file (main.tsx / index.tsx)."""
+    # Find entry file
+    entry_path = None
+    for candidate in ['src/main.tsx', 'src/index.tsx']:
+        p = project_path / candidate
+        if p.exists():
+            entry_path = p
+            break
+
+    if entry_path is None:
+        return 'No src/main.tsx or src/index.tsx found, skipping'
+
+    content = entry_path.read_text(encoding='utf-8')
+
+    # Already wrapped?
+    if 'MsalProvider' in content:
+        return 'MsalProvider already present in ' + entry_path.name
+
+    # 1. Add imports after the last import, and msalInstance const after imports
+    has_auth_config = (project_path / 'src' / 'authConfig.ts').exists()
+
+    msal_imports = (
+        'import { PublicClientApplication } from "@azure/msal-browser";\n'
+        'import { MsalProvider } from "@azure/msal-react";\n'
     )
-    return 'Created .env.example with Azure AD env var placeholders'
+    if has_auth_config:
+        msal_imports += 'import { msalConfig } from "./authConfig";\n'
+        instance_block = '\nconst msalInstance = new PublicClientApplication(msalConfig);\n'
+    else:
+        instance_block = (
+            '\nconst msalInstance = new PublicClientApplication({\n'
+            '  auth: {\n'
+            '    clientId: import.meta.env.VITE_AZURE_CLIENT_ID || "",\n'
+            '    authority: `https://login.microsoftonline.com/${import.meta.env.VITE_AZURE_TENANT_ID}`,\n'
+            '    redirectUri: import.meta.env.VITE_AZURE_REDIRECT_URI || window.location.origin,\n'
+            '  },\n'
+            '  cache: { cacheLocation: "sessionStorage", storeAuthStateInCookie: false },\n'
+            '});\n'
+        )
+
+    lines = content.splitlines(keepends=True)
+    last_import_idx = -1
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith('import ') or stripped.startswith('import{'):
+            last_import_idx = i
+
+    if last_import_idx >= 0:
+        lines.insert(last_import_idx + 1, msal_imports + instance_block)
+    else:
+        lines.insert(0, msal_imports + instance_block)
+
+    content = ''.join(lines)
+
+    # 3. Wrap the createRoot().render() call inside MSAL init chain
+    # and wrap <App /> with <MsalProvider>
+    render_pattern = re.compile(
+        r'(createRoot\([^)]+\)\.render\(\s*\n?)'   # createRoot(...).render(
+        r'(\s*)'                                     # indentation
+        r'(<App\s*/>|<App>.*?</App>)'               # <App /> or <App>...</App>
+        r'(\s*\n?\s*\);)',                           # closing );
+        re.DOTALL,
+    )
+    match = render_pattern.search(content)
+    if match:
+        render_call = match.group(0)
+        indent = match.group(2) or '  '
+        # Wrap <App> with <MsalProvider> inside the render call
+        app_wrapped = render_call
+        app_re = re.compile(r'(<App\s*/>|<App>.*?</App>)', re.DOTALL)
+        app_wrapped = app_re.sub(
+            r'<MsalProvider instance={msalInstance}>\n'
+            + indent + r'  \1\n'
+            + indent + r'</MsalProvider>',
+            app_wrapped,
+            count=1,
+        )
+        # Wrap the whole render call inside msalInstance.initialize().then(...)
+        init_block = (
+            'msalInstance.initialize().then(() => {\n'
+            '  msalInstance.handleRedirectPromise().then(() => {\n'
+            f'  {app_wrapped}\n'
+            '  }).catch((error) => {\n'
+            '    console.error("MSAL redirect error:", error);\n'
+            '  });\n'
+            '});'
+        )
+        content = content[:match.start()] + init_block + content[match.end():]
+    else:
+        # Fallback: just wrap <App /> with <MsalProvider> (simpler case)
+        app_pattern = re.compile(r'(<App\s*/>)')
+        if app_pattern.search(content):
+            content = app_pattern.sub(
+                r'<MsalProvider instance={msalInstance}>\n      \1\n    </MsalProvider>',
+                content,
+                count=1,
+            )
+
+    entry_path.write_text(content, encoding='utf-8')
+    return f'Wrapped app in <MsalProvider> in {entry_path.name}'
+
+
+def fix_handle_redirect_promise(project_path: Path) -> str:
+    """Wrap createRoot().render() inside msalInstance.initialize().then(handleRedirectPromise)."""
+    for candidate in ['src/main.tsx', 'src/index.tsx']:
+        entry_path = project_path / candidate
+        if not entry_path.exists():
+            continue
+        content = entry_path.read_text(encoding='utf-8')
+        if 'PublicClientApplication' not in content:
+            continue
+        if 'handleRedirectPromise' in content:
+            return 'handleRedirectPromise already present'
+
+        # Find the variable name for the MSAL instance
+        var_match = re.search(r'(?:const|let|var)\s+(\w+)\s*=\s*new\s+PublicClientApplication', content)
+        var_name = var_match.group(1) if var_match else 'msalInstance'
+
+        # Wrap the createRoot().render() call inside initialize + handleRedirectPromise
+        render_pattern = re.compile(
+            r'(createRoot\([^)]+\)\.render\(.*?\);)',
+            re.DOTALL,
+        )
+        match = render_pattern.search(content)
+        if match:
+            render_call = match.group(0)
+            wrapped = (
+                f'{var_name}.initialize().then(() => {{\n'
+                f'  {var_name}.handleRedirectPromise().then(() => {{\n'
+                f'  {render_call}\n'
+                f'  }}).catch((error) => {{\n'
+                f'    console.error("MSAL redirect error:", error);\n'
+                f'  }});\n'
+                f'}});'
+            )
+            content = content[:match.start()] + wrapped + content[match.end():]
+            entry_path.write_text(content, encoding='utf-8')
+            return f'Wrapped render in MSAL init chain in {candidate}'
+
+    return 'No MSAL instance found in entry file, skipping'
 
 
 def fix_remove_console_logs(project_path: Path) -> str:
@@ -968,6 +1124,10 @@ DETERMINISTIC_FIXES: dict[str, callable] = {
     'Microsoft SSO: @azure/msal-react not installed':    fix_msal_packages,
     'Microsoft SSO: Azure Client ID not configured':     fix_azure_env_vars,
     'Microsoft SSO: Azure Tenant ID not configured':     fix_azure_env_vars,
+    'Microsoft SSO: Azure Client ID missing from .env':  fix_azure_env_vars,
+    'Microsoft SSO: Azure Tenant ID missing from .env':  fix_azure_env_vars,
+    'Microsoft SSO: App not wrapped in MsalProvider':   fix_msal_provider_wrapping,
+    'Microsoft SSO: handleRedirectPromise not called':  fix_handle_redirect_promise,
 }
 
 
